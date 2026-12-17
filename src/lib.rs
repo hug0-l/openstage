@@ -1,5 +1,6 @@
 //! OpenStage core: clean-room reimplementation of the Wirecast-class live production engine.
 pub mod document;
+pub mod presets;
 pub mod xml;
 pub use document::{Asset, Document, Shot, DEFAULT_LAYERS, TRANSITION_SPEEDS};
 
