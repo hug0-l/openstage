@@ -2,6 +2,7 @@
 pub mod automation;
 pub mod descriptor;
 pub mod document;
+pub mod latency;
 pub mod presets;
 pub mod xml;
 pub use document::{Asset, Document, Shot, DEFAULT_LAYERS, TRANSITION_SPEEDS};
