@@ -82,11 +82,39 @@ fn cmd_switch(path: &str, layer: &str, shot: usize, auto_live: bool, save: bool)
     ExitCode::SUCCESS
 }
 
+fn cmd_addshot(path: &str, layer: &str, media: &str, save: bool) -> ExitCode {
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => { eprintln!("openstage: cannot read {path}: {e}"); return ExitCode::from(2); }
+    };
+    let mut d = match Document::from_wcst_str(&src) {
+        Ok(d) => d,
+        Err(e) => { eprintln!("openstage: invalid .wcst ({path}): {e}"); return ExitCode::from(3); }
+    };
+    let Some(li) = layer_arg(&d, layer) else {
+        eprintln!("openstage: no layer named/indexed '{layer}'");
+        return ExitCode::from(4);
+    };
+    let idx = d.add_shot_with_media((li + 1) as u32, media);
+    if save {
+        if let Err(e) = std::fs::write(path, d.to_wcst_string()) {
+            eprintln!("openstage: cannot write {path}: {e}");
+            return ExitCode::from(2);
+        }
+    }
+    println!("{}", serde_json::to_string_pretty(&json!({
+        "kind": "addshot", "path": path, "layer": d.layer_names[li],
+        "shot_id": idx + 1, "index": idx, "name": d.shots[idx].name, "saved": save,
+    })).unwrap_or_default());
+    ExitCode::SUCCESS
+}
+
 fn usage() {
     eprintln!("openstage {}", env!("CARGO_PKG_VERSION"));
     eprintln!("usage:");
     eprintln!("  openstage inspect <file.wcst>");
     eprintln!("  openstage create <file.wcst>");
+    eprintln!("  openstage addshot <file.wcst> <layer-name|1-based-index> <media-path> [--save]");
     eprintln!("  openstage switch <file.wcst> <layer-name|1-based-index> <shot-index> [--auto-live] [--save]");
     eprintln!("  openstage version");
 }
@@ -103,6 +131,10 @@ fn main() -> ExitCode {
         Some("create") => match args.get(1) {
             Some(p) => cmd_create(p),
             None => { usage(); ExitCode::from(64) }
+        },
+        Some("addshot") => match (args.get(1), args.get(2), args.get(3)) {
+            (Some(p), Some(l), Some(m)) => cmd_addshot(p, l, m, has("--save")),
+            _ => { usage(); ExitCode::from(64) }
         },
         Some("switch") => match (args.get(1), args.get(2), args.get(3)) {
             (Some(p), Some(l), Some(s)) => match s.parse::<usize>() {

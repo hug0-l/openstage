@@ -58,6 +58,28 @@ fn switch_layer_by_name_and_index_autolive_save() {
 }
 
 #[test]
+fn addshot_creates_and_saves_shot_on_layer() {
+    let p = temp("addshot");
+    let out = Command::new(exe()).args(["create", p.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success());
+    let out = Command::new(exe())
+        .args(["addshot", p.to_str().unwrap(), "normal", "C:/media/clip 1.mov", "--save"])
+        .output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["layer"], "Normal");
+    assert_eq!(v["shot_id"], 1);
+    assert_eq!(v["name"], "clip 1.mov");
+    assert_eq!(v["saved"], true);
+    // persisted: inspect shows one shot created for layer 3
+    let out = Command::new(exe()).args(["inspect", p.to_str().unwrap()]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["shots"].as_array().unwrap().len(), 1);
+    assert_eq!(v["shots"][0]["layer"], 3);
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
 fn switch_errors() {
     let p = temp("err");
     std::fs::write(&p, SAMPLE).unwrap();
