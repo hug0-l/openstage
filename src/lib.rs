@@ -1,4 +1,5 @@
 //! OpenStage core: clean-room reimplementation of the Wirecast-class live production engine.
+pub mod descriptor;
 pub mod document;
 pub mod presets;
 pub mod xml;
