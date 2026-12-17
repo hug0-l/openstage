@@ -1,6 +1,7 @@
-//! OpenStage core (scaffold).
-//! Command registry uses the verified naming convention: commands are plain strings
-//! (`cmd_switch_go`, `cmd_toggle_autolive`, ...) resolved through a name -> handler table.
+//! OpenStage core: clean-room reimplementation of the Wirecast-class live production engine.
+pub mod document;
+pub mod xml;
+pub use document::{Asset, Document, Shot, DEFAULT_LAYERS, TRANSITION_SPEEDS};
 
 use std::collections::HashMap;
 
@@ -10,9 +11,7 @@ pub struct CommandRegistry {
 }
 
 impl CommandRegistry {
-    pub fn new() -> Self {
-        Self::default()
-    }
+    pub fn new() -> Self { Self::default() }
     pub fn register(&mut self, name: impl Into<String>, handler: impl FnMut() + Send + 'static) {
         self.handlers.insert(name.into(), Box::new(handler));
     }
