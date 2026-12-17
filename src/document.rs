@@ -38,6 +38,9 @@ pub struct Document {
     pub auto_live: bool,
     pub transition_speed: String,
     pub active_transition_index: u8, // 1 or 2
+    pub visible: [bool; 5],
+    pub audio_muted_to_speaker: bool,
+    pub title: String,
 }
 
 fn attr<'a>(n: &'a Node, k: &str) -> &'a str { n.attr(k).unwrap_or("") }
@@ -55,6 +58,9 @@ impl Document {
             auto_live: false,
             transition_speed: "normal".into(),
             active_transition_index: 1,
+            visible: [true; 5],
+            audio_muted_to_speaker: false,
+            title: String::new(),
         }
     }
 
