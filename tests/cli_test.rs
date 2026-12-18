@@ -1,4 +1,7 @@
-use std::process::Command;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const SAMPLE: &str = r#"<document version="4">
   <assets>
@@ -99,4 +102,50 @@ fn inspect_invalid_wcst_fails() {
     let out = Command::new(exe()).args(["inspect", p.to_str().unwrap()]).output().unwrap();
     assert_eq!(out.status.code(), Some(3));
     let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn serve_starts_loopback_and_serves_state_routes() {
+    let settings_file = temp("serve_settings.json");
+    let _ = std::fs::remove_file(&settings_file);
+    let mut child = Command::new(exe())
+        .args(["serve", "0", "--session-id", "sid-cli", "--session-key", "key-cli", "--streaming"])
+        .env("OPENSTAGE_SETTINGS_PATH", &settings_file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let v: serde_json::Value = serde_json::from_str(line.trim())
+        .unwrap_or_else(|e| panic!("bad serve startup line {line:?}: {e}"));
+    assert_eq!(v["kind"], "serve");
+    assert_eq!(v["host"], "127.0.0.1");
+    assert_eq!(v["fixed_latency_ms"], 100.0);
+    let port = v["port"].as_u64().unwrap() as u16;
+    assert_ne!(port, 0);
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream.write_all(b"GET /api/v1/state/streaming HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).unwrap();
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "resp: {resp}");
+    let body: serde_json::Value = serde_json::from_str(resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(body["streaming"], true);
+    assert_eq!(body["sessionId"], "sid-cli");
+    assert_eq!(body["sessionKey"], "key-cli");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&settings_file);
+}
+
+#[test]
+fn serve_requires_valid_port() {
+    let out = Command::new(exe()).args(["serve", "not-a-port"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    let out = Command::new(exe()).args(["serve"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(64));
 }

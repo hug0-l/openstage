@@ -1,6 +1,8 @@
-//! OpenStage CLI — `.wcst` inspect, create, and layer switching.
+//! OpenStage CLI — `.wcst` inspect, create, layer switching, and the local HTTP state feed.
 use std::process::ExitCode;
 
+use openstage_core::http_server::{HttpServer, ServerConfig};
+use openstage_core::settings::Settings;
 use openstage_core::Document;
 use serde_json::json;
 
@@ -109,6 +111,57 @@ fn cmd_addshot(path: &str, layer: &str, media: &str, save: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn flag_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+
+/// `openstage serve <port> [--session-id X] [--session-key Y] [--streaming]`
+/// `rest` is the argument list after the `serve` subcommand.
+fn cmd_serve(rest: &[String]) -> ExitCode {
+    let Some(port) = rest.first().and_then(|s| s.parse::<u16>().ok()) else {
+        usage();
+        return ExitCode::from(64);
+    };
+    let settings = match Settings::load_default() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("openstage: {e}; using default settings");
+            Settings::default()
+        }
+    };
+    let mut config = ServerConfig::default();
+    if let Some(v) = flag_value(rest, "--session-id") {
+        config.session_id = v.to_string();
+    }
+    if let Some(v) = flag_value(rest, "--session-key") {
+        config.session_key = v.to_string();
+    }
+    config.streaming = rest.iter().any(|a| a == "--streaming");
+
+    let bind_addr = format!("127.0.0.1:{port}");
+    let server = match HttpServer::bind(&bind_addr, &settings, config) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("openstage: cannot bind {bind_addr}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let local = server.local_addr();
+    println!("{}", json!({
+        "kind": "serve",
+        "url": format!("http://{local}"),
+        "host": "127.0.0.1",
+        "port": local.port(),
+        "fixed_latency_ms": settings.fixed_latency_ms,
+    }));
+    // Keep the server (and its accept thread) alive until the process is stopped.
+    loop {
+        std::thread::park();
+    }
+}
+
 fn usage() {
     eprintln!("openstage {}", env!("CARGO_PKG_VERSION"));
     eprintln!("usage:");
@@ -116,6 +169,7 @@ fn usage() {
     eprintln!("  openstage create <file.wcst>");
     eprintln!("  openstage addshot <file.wcst> <layer-name|1-based-index> <media-path> [--save]");
     eprintln!("  openstage switch <file.wcst> <layer-name|1-based-index> <shot-index> [--auto-live] [--save]");
+    eprintln!("  openstage serve <port> [--session-id X] [--session-key Y] [--streaming]");
     eprintln!("  openstage version");
 }
 
@@ -143,6 +197,7 @@ fn main() -> ExitCode {
             },
             _ => { usage(); ExitCode::from(64) }
         },
+        Some("serve") => cmd_serve(&args[1..]),
         Some("version") | Some("--version") => { println!("openstage {}", env!("CARGO_PKG_VERSION")); ExitCode::SUCCESS }
         _ => { usage(); ExitCode::from(64) }
     }

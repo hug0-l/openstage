@@ -16,6 +16,9 @@ application.
 
 ## Status
 - [x] workspace member, crate scaffold
+- [x] settings store (`%APPDATA%\OpenStage\settings.json`, OpenStage JSON schema; WC-Q-05)
+- [x] local HTTP state server (`openstage serve <port>` on 127.0.0.1; `/api/v1/state/*`,
+  `/api/v1/stats.json`; schema in `docs/http-api.md`; WC-Q-02/WC-Q-09)
 - [ ] core document model, switching engine (layers, AutoLive/Go, transitions)
 - [ ] task-worker sources (process + shared-memory queues), audio latency governor
-- [ ] outputs / presets / recording / HTTP state routes
+- [ ] outputs / presets / recording
