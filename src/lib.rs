@@ -9,6 +9,7 @@ pub mod latency;
 pub mod outputs;
 pub mod presets;
 pub mod settings;
+pub mod tasks;
 pub mod transition;
 pub mod ui;
 pub mod uri;
