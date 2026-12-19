@@ -143,6 +143,8 @@ fn is_still_image(path: &str) -> bool {
 pub struct ProgramRenderOptions {
     pub codec: Option<String>,
     pub prefer: String,
+    pub encoder: Option<String>,
+    pub device: Option<String>,
     pub force_gpu: bool,
     pub threads: Option<u32>,
     pub filter_threads: Option<u32>,
@@ -156,6 +158,8 @@ impl Default for ProgramRenderOptions {
         Self {
             codec: None,
             prefer: "auto".into(),
+            encoder: None,
+            device: None,
             force_gpu: false,
             threads: None,
             filter_threads: None,
@@ -167,9 +171,26 @@ impl Default for ProgramRenderOptions {
 
 /// Parse per-request encoder/resource options from a JSON object.
 pub fn render_options_from_json(o: &serde_json::Map<String, Value>) -> ProgramRenderOptions {
+    let prefer = match o.get("prefer") {
+        Some(Value::String(s)) => s.trim().to_ascii_lowercase(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join(","),
+        _ => "auto".into(),
+    };
+    let device = o.get("device").or_else(|| o.get("gpu")).and_then(|v| match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    });
     ProgramRenderOptions {
         codec: o.get("codec").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()),
-        prefer: o.get("prefer").and_then(Value::as_str).unwrap_or("auto").trim().to_ascii_lowercase(),
+        prefer: if prefer.is_empty() { "auto".into() } else { prefer },
+        encoder: o.get("encoder").and_then(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        device,
         force_gpu: o.get("force_gpu").and_then(Value::as_bool).unwrap_or(false),
         threads: o.get("threads").and_then(Value::as_u64).map(|v| v.max(1) as u32),
         filter_threads: o.get("filter_threads").and_then(Value::as_u64).map(|v| v.max(1) as u32),
@@ -185,8 +206,10 @@ impl ProgramRenderOptions {
     pub(crate) fn encode_options(&self) -> crate::hwaccel::EncodeOptions {
         let d = crate::hwaccel::EncodeOptions::default();
         crate::hwaccel::EncodeOptions {
-            codec: Some(self.codec.clone().unwrap_or_else(|| "h264".into())),
+            codec: self.codec.clone(),
             prefer: if self.prefer.is_empty() { "auto".into() } else { self.prefer.clone() },
+            encoder: self.encoder.clone(),
+            device: self.device.clone(),
             force_gpu: self.force_gpu,
             threads: self.threads.unwrap_or(d.threads),
             filter_threads: self.filter_threads.unwrap_or(d.filter_threads),
@@ -243,12 +266,12 @@ pub fn render_composite_with_options(
         }
     }
     let enc_opts = options.encode_options();
-    let codec = enc_opts.codec.clone().unwrap_or_else(|| "h264".into());
+    let codec = crate::hwaccel::requested_codec(&enc_opts).unwrap_or_else(|| "h264".into());
     let (resolved_encoder, resolved_hw, resolved_vendor) = match crate::hwaccel::resolve_encoder(&codec, &enc_opts) {
         Ok((enc, hw, vendor)) => (enc, hw, vendor),
         Err(e) => return Err(e),
     };
-    let _slot = crate::hwaccel::acquire_job_slot(crate::hwaccel::max_jobs());
+    let _slot = crate::hwaccel::acquire_job(&resolved_encoder, enc_opts.threads, None)?;
     let build_and_run = |encoder: &str, hw: bool| -> Result<(), String> {
         let mut cmd = Command::new(ffmpeg());
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
@@ -287,6 +310,11 @@ pub fn render_composite_with_options(
         cmd.arg("-filter_complex").arg(&filter);
         cmd.args(["-map", &format!("[{prev}]"), "-t", &format!("{duration_secs}"), "-an"]);
         cmd.args(["-c:v", encoder]);
+        if hw {
+            for arg in enc_opts.encoder_args(encoder)? {
+                cmd.arg(arg);
+            }
+        }
         if !hw {
             if encoder == "libx264" || encoder == "libx265" {
                 cmd.args(["-preset", "veryfast", "-pix_fmt", "yuv420p"]);

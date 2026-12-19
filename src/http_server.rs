@@ -633,8 +633,9 @@ impl ServerState {
                 r
             }
             Err(e) => {
+                let status = if e.starts_with("capacity:") { 429 } else { 400 };
                 return (
-                    400,
+                    status,
                     json!({ "error": format!("program render failed: {e}"), "programRender": { "ok": false, "error": e } }),
                 );
             }
@@ -1195,7 +1196,10 @@ impl ServerState {
                 &render_options,
             ) {
                 Ok(report) => (200, report),
-                Err(e) => (400, json!({ "error": e })),
+                Err(e) => (
+                    if e.starts_with("capacity:") { 429 } else { 400 },
+                    json!({ "error": e }),
+                ),
             };
         }
         if clean == "/api/v1/stinger/render" {
@@ -1261,7 +1265,10 @@ impl ServerState {
                 &render_options,
             ) {
                 Ok(report) => (200, report),
-                Err(e) => (400, json!({ "error": e })),
+                Err(e) => (
+                    if e.starts_with("capacity:") { 429 } else { 400 },
+                    json!({ "error": e }),
+                ),
             };
         }
         if !actions::is_action_path(clean) {

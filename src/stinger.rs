@@ -241,9 +241,9 @@ pub fn render_transition_with_timing_and_options(
     }
     let use_audio = timing.use_audio;
     let enc_opts = options.encode_options();
-    let codec = enc_opts.codec.clone().unwrap_or_else(|| "h264".into());
+    let codec = crate::hwaccel::requested_codec(&enc_opts).unwrap_or_else(|| "h264".into());
     let (resolved_encoder, resolved_hw, resolved_vendor) = crate::hwaccel::resolve_encoder(&codec, &enc_opts)?;
-    let _slot = crate::hwaccel::acquire_job_slot(crate::hwaccel::max_jobs());
+    let _slot = crate::hwaccel::acquire_job(&resolved_encoder, enc_opts.threads, None)?;
     let use_stinger_audio = use_audio && stinger_movie.map(has_audio_stream).unwrap_or(false);
 
     let run = |encoder: &str, hw: bool| -> Result<(), String> {
@@ -310,6 +310,11 @@ pub fn render_transition_with_timing_and_options(
             cmd.arg(m);
         }
         cmd.args(["-c:v", encoder]);
+        if hw {
+            for arg in enc_opts.encoder_args(encoder)? {
+                cmd.arg(arg);
+            }
+        }
         if !hw && (encoder == "libx264" || encoder == "libx265") {
             cmd.args(["-preset", "veryfast", "-pix_fmt", "yuv420p"]);
         }

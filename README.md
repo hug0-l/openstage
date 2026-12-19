@@ -73,14 +73,19 @@ application.
 
 ## Hardware acceleration
 
-`GET /api/v1/hwaccel[?probe=1]` reports listed/probed encoders and the current resource policy.
+`GET /api/v1/hwaccel[?probe=1]` reports listed/probed encoders, per-codec `choices` (CPU + usable
+hardware encoders with `device_selectable`), and a live `capacity` object (policy limits, active
+jobs/threads, CPU load, memory headroom, optional NVIDIA GPU utilization).
 `POST /api/v1/program/render` and `POST /api/v1/stinger/render` accept optional `codec`
-(`h264`/`hevc`/`av1`), `prefer` (`auto`/`nvidia`/`amd`/`intel`/`microsoft`/`vaapi`/`cpu`),
-`force_gpu`, `threads`, `filter_threads`, `bitrate` and `low_priority`. With `force_gpu: true`
-the render fails if no usable hardware encoder matches; otherwise hardware failures fall back to
-the CPU encoder. Concurrent renders are bounded by a global semaphore (`OC_HWACCEL_MAX_JOBS`,
-default 1), thread defaults come from `OC_ENCODE_THREADS` / `OC_FILTER_THREADS`, and ffmpeg runs
-at Windows below-normal priority unless `OC_ENCODE_LOW_PRIORITY=0`.
+(`h264`/`hevc`/`av1`), `prefer` (vendor or comma-separated/array preference order such as
+`nvidia,amd,cpu`), explicit `encoder`, `device`/`gpu` (NVENC GPU index), `force_gpu`, `threads`,
+`filter_threads`, `bitrate` and `low_priority`. With `force_gpu: true` the render fails if no
+usable hardware encoder matches; otherwise hardware failures fall back to the CPU encoder.
+Capacity admission mirrors OpenSight: CPU limit 70%, GPU limit 85% (when measurable), free-memory
+reserve 512 MB, total jobs `clamp(logical_cpus/4, 1, 4)`, per-hardware-encoder sessions 2, thread
+budget from the CPU limit, queue timeout 30 s (`OC_HWACCEL_*` overrides). Over-capacity requests
+return HTTP 429 with a `capacity:` error; excessive thread requests are rejected immediately.
+ffmpeg receives `-threads`/`-filter_threads` and runs at Windows below-normal priority.
 
 ## License
 OpenStage source code is licensed under the Apache License 2.0 (see `LICENSE`). This is the
