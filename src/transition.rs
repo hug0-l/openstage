@@ -1,17 +1,20 @@
 //! Transition execution state (own model).
 //!
-//! `TRANSITION_SPEEDS` tokens come from the spec; the millisecond durations per token are
-//! OpenStage-owned defaults (the original computes them in native code and they are not
-//! statically pinned).  All timing is explicit (`now_ms`), no clocks are read here.
+//! `TRANSITION_SPEEDS` tokens come from the spec; durations are the specimen-recovered
+//! values (evidence/wirecast-runtime-constants.md): the original helper 0x1403311f0 maps
+//! slowest/slow/normal/fast/fastest to raw integers 4,000,000 / 2,000,000 / 1,000,000 /
+//! 333,333 / 166,666 (inferred microseconds, 1,000,000 = 1 s).  Here they are expressed in
+//! whole milliseconds (rounded: 4000 / 2000 / 1000 / 333 / 167).
+//! All timing is explicit (`now_ms`), no clocks are read here.
 use serde_json::{json, Value};
 
-/// OpenStage-owned transition duration for each speed token.
+/// Transition duration for each speed token (milliseconds; rounded from recovered µs).
 pub const SPEED_DURATIONS_MS: [(&str, u32); 5] = [
-    ("slowest", 2000),
-    ("slow", 1200),
-    ("normal", 800),
-    ("fast", 400),
-    ("fastest", 150),
+    ("slowest", 4000),
+    ("slow", 2000),
+    ("normal", 1000),
+    ("fast", 333),
+    ("fastest", 167),
 ];
 
 pub fn speed_duration_ms(speed: &str) -> Option<u32> {
@@ -38,7 +41,7 @@ impl Default for TransitionRunner {
         Self {
             layer: 0,
             speed: "normal".to_string(),
-            duration_ms: 800,
+            duration_ms: 1000,
             started_ms: 0,
             active: false,
             progress_milli: 1000,
@@ -117,13 +120,13 @@ mod tests {
         let mut t = TransitionRunner::new();
         assert!(!t.is_running());
         assert!(t.start(2, "bogus", 0).is_err());
-        t.start(2, "normal", 1000).unwrap(); // 800 ms
+        t.start(2, "normal", 1000).unwrap(); // 1000 ms (specimen: 1,000,000 us)
         assert!(t.is_running());
         assert_eq!(t.tick(1000), 0);
-        assert_eq!(t.tick(1400), 500);
+        assert_eq!(t.tick(1500), 500);
         assert!(t.is_running());
-        assert_eq!(t.tick(1799), 998);
-        assert_eq!(t.tick(1800), 1000);
+        assert_eq!(t.tick(1999), 999);
+        assert_eq!(t.tick(2000), 1000);
         assert!(!t.is_running());
         // tick after completion stays at 1000
         assert_eq!(t.tick(9999), 1000);
@@ -136,15 +139,15 @@ mod tests {
     #[test]
     fn start_restarts_and_finish_cuts() {
         let mut t = TransitionRunner::new();
-        t.start(0, "fastest", 50).unwrap(); // 150 ms
-        assert_eq!(t.tick(125), 500);
+        t.start(0, "fastest", 50).unwrap(); // 167 ms (specimen raw 166,666 us)
+        assert_eq!(t.tick(133), 497);
         t.finish();
         assert!(!t.is_running());
         assert_eq!(t.progress_milli, 1000);
         // restart resets progress
-        t.start(1, "slowest", 5000).unwrap();
+        t.start(1, "slowest", 5000).unwrap(); // 4000 ms (specimen: 4,000,000 us)
         assert_eq!(t.progress_milli, 0);
-        assert_eq!(t.tick(7000), 1000);
+        assert_eq!(t.tick(9000), 1000);
         assert_eq!(t.layer, 1);
     }
 }

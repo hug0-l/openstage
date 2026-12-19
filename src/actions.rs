@@ -862,7 +862,7 @@ mod tests {
         assert_eq!(v["layerIndex"], 3);
         assert_eq!(v["preview"], 2);
         assert_eq!(v["live"], 2);
-        assert_eq!(v["durationMs"], 800);
+        assert_eq!(v["durationMs"], 1000);
         // layer by 1-based index
         let (st, v) = h.post("/api/v1/actions/switch?x=1", json!({"layer": 1, "shot": 1}));
         assert_eq!(st, 200, "{v}");
@@ -893,7 +893,7 @@ mod tests {
         h.app.documents.push(Document::new());
         let (st, v) = h.post("/api/v1/actions/transition-speed", json!({"speed": "fastest"}));
         assert_eq!(st, 200);
-        assert_eq!(v["durationMs"], 150);
+        assert_eq!(v["durationMs"], 167);
         assert_eq!(h.app.documents[0].transition_speed, "fastest");
         assert_eq!(h.post("/api/v1/actions/transition-speed", json!({"speed": "warp"})).0, 400);
 

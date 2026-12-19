@@ -137,3 +137,10 @@ yet close any `LS-Q`/`LV-Q` row above; the specs (`40-*`/`50-*`) remain the owne
 - Config defaults (R-Live, 2026-12-19): 512 Live Stream + 479 Live Source default entries
   (ports/thresholds/toggles/paths/templates/constants) recovered from IL into
   livestream-config-defaults.{tsv,md} and livesource-config-defaults.{tsv,md}.
+- SW-07 numeric constants (R-SW, 2026-12-19): exact HLSL PQ/HLG/BT.2020->709 matrix, HLG system
+  gamma formula 1.2+0.42*log10(Lw/1000), Reinhard, 33-float CPU pool; loudness/scope numeric
+  thresholds not literal (switch-runtime-constants.md).
+- Wirecast runtime constants (R-WC, 2026-12-19): transition durations 4,000,000/2,000,000/
+  1,000,000/333,333/166,666 (us inferred; OpenStage uses ms rounded 4000/2000/1000/333/167);
+  fixed_latency_ms default 100 (clamp 50..330); meter ranges -48..+6 / -60..0 dB, peak hold 7.5 s
+  (wirecast-runtime-constants.md).

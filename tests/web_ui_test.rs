@@ -506,9 +506,9 @@ fn action_open_loads_document_and_stats_expose_layers_shots_and_speeds() {
     assert_eq!(stats["autoLive"], false);
     assert_eq!(stats["transitionSpeed"], "normal");
     assert_eq!(stats["transitionSpeeds"].as_array().unwrap().len(), 5);
-    assert_eq!(stats["transitionSpeeds"][0], json!({"speed": "slowest", "durationMs": 2000}));
-    assert_eq!(stats["transitionSpeeds"][2], json!({"speed": "normal", "durationMs": 800}));
-    assert_eq!(stats["transitionSpeeds"][4], json!({"speed": "fastest", "durationMs": 150}));
+    assert_eq!(stats["transitionSpeeds"][0], json!({"speed": "slowest", "durationMs": 4000}));
+    assert_eq!(stats["transitionSpeeds"][2], json!({"speed": "normal", "durationMs": 1000}));
+    assert_eq!(stats["transitionSpeeds"][4], json!({"speed": "fastest", "durationMs": 167}));
 
     // Failed opens leave the loaded document untouched.
     let (status, _, body) = post(port, "/api/v1/actions/open", &json!({"path": "C:/definitely/not/here.wcst"}).to_string());
@@ -565,7 +565,7 @@ fn action_switch_auto_live_and_transition_speed_control_the_document() {
     assert_eq!(v["live"], 2);
     assert_eq!(v["autoLive"], false);
     assert_eq!(v["transitionSpeed"], "normal");
-    assert_eq!(v["durationMs"], 800);
+    assert_eq!(v["durationMs"], 1000);
 
     let (_, _, body) = get(port, "/api/v1/stats.json");
     let stats = json_body(&body);
@@ -615,7 +615,7 @@ fn action_switch_auto_live_and_transition_speed_control_the_document() {
     assert_eq!(json_body(&body)["on"], false);
 
     // Transition speed tokens + durations (from transition::speed_duration_ms).
-    for (speed, ms) in [("slowest", 2000), ("slow", 1200), ("fast", 400), ("fastest", 150), ("normal", 800)] {
+    for (speed, ms) in [("slowest", 4000), ("slow", 2000), ("fast", 333), ("fastest", 167), ("normal", 1000)] {
         let (status, _, body) = post(port, "/api/v1/actions/transition-speed", &json!({"speed": speed}).to_string());
         assert_eq!(status, 200, "speed {speed}: {}", text(&body));
         let v = json_body(&body);
@@ -634,7 +634,7 @@ fn action_switch_auto_live_and_transition_speed_control_the_document() {
     let (_, _, body) = post(port, "/api/v1/actions/switch", &json!({"layer": "Audio", "shot": 4}).to_string());
     let v = json_body(&body);
     assert_eq!(v["layer"], "Audio");
-    assert_eq!(v["durationMs"], 800);
+    assert_eq!(v["durationMs"], 1000);
     assert_eq!(v["preview"], 4);
     assert_eq!(v["live"], 4);
 

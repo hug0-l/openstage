@@ -503,3 +503,27 @@ Evidence: `evidence/wirecast-state-schema.md` (decompiled handlers, addresses, l
 - Open (see evidence §7): U1 server-side latency keys; U2 speedtest length semantics; U3 stats edge
   cases; U4 live-output scope prefix; U5 units off-by-one; U6-U8 4CC PATCH/DELETE, body bridge,
   UI callers.
+
+## 11. Addendum 3 — 2026-12-19 runtime constants (R-WC)
+
+Evidence: `evidence/wirecast-runtime-constants.md` (addresses, float pools, XML references).
+
+- Transition durations (helper `0x1403311f0`, table `.rdata 0x1408d4110`): slowest 4,000,000;
+  slow 2,000,000; normal 1,000,000; fast 333,333; fastest 166,666 (inferred microseconds;
+  unknown names fall back to normal = 1,000,000). Reverse helper `0x140331120`. OpenStage now
+  uses these values rounded to ms (4000/2000/1000/333/167).
+- Latency: `fixed_latency_ms` default **100 ms** (clamped 50..330 ms); per-task JSON
+  `fixedLatencySeconds` default 0.0 s (clamp 0.0..10.0), `maximumLatencySeconds` default 1.0 s
+  (clamp 0.1..10.0), converted to integer µs (x 1,000,000). Audio-renderer CheckAndAdjustLatency:
+  adjust threshold 1/120 s (~8.333 ms), warning 0.1 s, "greatly" 600.0, 48 kHz drift constants
+  (200/400 thresholds, 0.5 step, ±20->±40 clamp, 16 consecutive-max trigger).
+- Audio meters: mixer eAudioMeter range **-48..+6 dB** (6 dB steps); ewAudioMeter defaults
+  **-60.0..0.0 dB**, pin_meter=false; ballistics 20*log10(|x|), instant attack, fall 2.0
+  normalized/s = 120 dB/s default (108 dB/s for -48..+6), **peak hold 7.5 s**; dB text
+  `-INF dB` below floor, `{:<6.2g} dB` if floor <= -10 else `{:<6.2f} dB`.
+- `.wcst`: only one sample (`tutorial.wcst`); no playlist/transition/layer elements; sibling
+  `p_shot_template_*.xml` (28) give shot/layer template vocabulary (`layer_z_order`,
+  `obj_normcrop_lt/rb`, `scaling_mode`, `source_configurations`). No playlist template
+  (`playlist_*_gui.xml` only).
+- Unresolved: µs explicit annotation; no literal governor "max step" config key; no
+  latency/speedtest state JSON members.
