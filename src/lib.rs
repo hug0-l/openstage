@@ -17,6 +17,8 @@ pub mod playlists;
 pub mod pm_rpc;
 pub mod presets;
 pub mod settings;
+#[cfg(windows)]
+pub mod shm_mmap;
 pub mod shm_queue;
 pub mod snapshot;
 pub mod stats;
