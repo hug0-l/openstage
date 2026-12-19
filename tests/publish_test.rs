@@ -1,16 +1,18 @@
 //! End-to-end outbound publish tests: real local HLS output, a mock TCP
 //! MPEG-TS receiver, start-broadcast integration, validation and status APIs.
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use openstage_core::http_server::{ServerConfig, ServerState};
 use openstage_core::settings::Settings;
 use serde_json::{json, Value};
+
+static PUBLISH_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn ffmpeg_available() -> bool {
     Command::new("ffmpeg")
@@ -65,6 +67,7 @@ fn wait_for<F: FnMut() -> bool>(timeout: Duration, mut check: F) -> bool {
 
 #[test]
 fn publish_validation_status_and_unsupported_protocols() {
+    let _test_lock = PUBLISH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tmp_dir("validation");
     let src = dir.join("source.png");
     std::fs::write(&src, b"not-a-real-png").unwrap();
@@ -194,7 +197,7 @@ fn publish_validation_status_and_unsupported_protocols() {
         json!({"action": "publish", "destination": "rtmp://studio/vp9", "source": src_s}),
     );
     assert_eq!(st, 400, "{v}");
-    assert!(v["error"].as_str().unwrap().contains("H.264 or HEVC"), "{v}");
+    assert!(v["error"].as_str().unwrap().contains("H.264 video only"), "{v}");
 
     // unpublish when idle is harmless.
     let (st, v) = post(&mut state, "/api/v1/actions/output", json!({"action": "unpublish"}));
@@ -205,6 +208,7 @@ fn publish_validation_status_and_unsupported_protocols() {
 
 #[test]
 fn publish_local_hls_via_start_broadcast_stop_and_status() {
+    let _test_lock = PUBLISH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !ffmpeg_available() {
         return;
     }
@@ -225,7 +229,9 @@ fn publish_local_hls_via_start_broadcast_stop_and_status() {
             "target": hls_dir_s,
             "protocol": "hls",
             "encoding_preset": "h264-480p30-1500",
-            "location": src_s
+            "location": src_s,
+            "stream_delay_ms": 300,
+            "captions_cea608": true
         }),
     );
     assert_eq!(st, 200, "{v}");
@@ -252,6 +258,9 @@ fn publish_local_hls_via_start_broadcast_stop_and_status() {
     assert!(args.iter().any(|a| a == "hls"));
     assert!(args.iter().any(|a| a == "libx264"));
     assert!(args.iter().any(|a| a.as_str().unwrap().contains("segment_%03d.ts")));
+    // Stream delay filters and A/53 caption option are real ffmpeg args.
+    assert!(args.iter().any(|a| a.as_str().unwrap().contains("tpad=start_duration=0.300")), "{args:?}");
+    assert!(args.windows(2).any(|w| w[0] == "-a53cc" && w[1] == "1"), "{args:?}");
     assert_eq!(v["publishStatus"]["activeCount"], 1);
     assert_eq!(v["publishStatus"]["activeDestination"], dest);
 
@@ -304,6 +313,7 @@ fn publish_local_hls_via_start_broadcast_stop_and_status() {
 
 #[test]
 fn publish_program_out_fallback_via_program_config_and_explicit_stop() {
+    let _test_lock = PUBLISH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !ffmpeg_available() {
         return;
     }
@@ -357,6 +367,7 @@ fn publish_program_out_fallback_via_program_config_and_explicit_stop() {
 
 #[test]
 fn publish_mock_tcp_receives_real_mpegts_and_dedicated_publish_action() {
+    let _test_lock = PUBLISH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !ffmpeg_available() {
         return;
     }
@@ -477,5 +488,201 @@ fn publish_mock_tcp_receives_real_mpegts_and_dedicated_publish_action() {
         .expect("publish record");
     assert_eq!(rec["status"], "stopped");
     assert!(rec["stoppedMs"].is_number());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn publish_lavfi_source_and_vp9_hls_fmp4() {
+    let _test_lock = PUBLISH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tmp_dir("lavfi_vp9");
+    let hls_dir = dir.join("vp9_hls");
+    let hls_dir_s = hls_dir.to_string_lossy().into_owned();
+    let manifest = hls_dir.join("index.m3u8");
+    let init = hls_dir.join("init.mp4");
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "add-destination",
+            "target": hls_dir_s,
+            "protocol": "hls",
+            "encoding_preset": "webrtc-720p30-2500"
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    let dest = v["destination"].as_str().unwrap().to_string();
+    let source = "lavfi:testsrc=size=320x180:rate=25";
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "publish", "destination": dest, "source": source}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let pubrec = &v["publish"];
+    assert_eq!(pubrec["status"], "publishing", "{pubrec}");
+    assert_eq!(pubrec["inputKind"], "lavfi", "{pubrec}");
+    assert_eq!(pubrec["outputFormat"], "hls", "{pubrec}");
+    assert_eq!(pubrec["videoCodec"], "vp9", "{pubrec}");
+    assert_eq!(pubrec["encoder"], "libvpx-vp9", "{pubrec}");
+    let args = pubrec["commandArgs"].as_array().unwrap();
+    assert!(args.windows(2).any(|w| w[0] == "-f" && w[1] == "lavfi"), "{args:?}");
+    assert!(args.windows(2).any(|w| w[0] == "-i" && w[1] == "testsrc=size=320x180:rate=25"), "{args:?}");
+    assert!(args.windows(2).any(|w| w[0] == "-c:v" && w[1] == "libvpx-vp9"), "{args:?}");
+    assert!(args.windows(2).any(|w| w[0] == "-hls_segment_type" && w[1] == "fmp4"), "{args:?}");
+    assert!(args.iter().any(|a| a.as_str().unwrap().contains("init.mp4")), "{args:?}");
+    assert!(args.iter().any(|a| a.as_str().unwrap().contains("segment_%03d.m4s")), "{args:?}");
+
+    let ready = wait_for(Duration::from_secs(20), || {
+        manifest.is_file()
+            && init.is_file()
+            && std::fs::read_to_string(&manifest)
+                .map(|t| t.contains("#EXTM3U") && t.contains(".m4s"))
+                .unwrap_or(false)
+    });
+    assert!(ready, "VP9 fMP4 HLS manifest should be written: {:?}", std::fs::read_to_string(&manifest).ok());
+    let has_segment = std::fs::read_dir(&hls_dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok).any(|e| {
+                e.path().extension().and_then(|x| x.to_str()) == Some("m4s")
+                    && e.metadata().map(|m| m.len() > 100).unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+    assert!(has_segment, "expected non-empty .m4s segment in {}", hls_dir.display());
+    let (st, v) = post(&mut state, "/api/v1/actions/output", json!({"action": "stop-broadcast"}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["outputs"]["broadcast"], false);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn publish_http_url_source_from_local_mock_server() {
+    let _test_lock = PUBLISH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tmp_dir("http_source");
+    let media = dir.join("source.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=25"])
+        .args(["-t", "1.0", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        .arg(&media)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success());
+    let data = std::fs::read(&media).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let server = std::thread::spawn(move || {
+        let mut served = 0u32;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 2048];
+                    loop {
+                        match stream.read(&mut tmp) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf).into_owned();
+                    let req_low = req.to_ascii_lowercase();
+                    let mut start = 0usize;
+                    let mut end = data.len().saturating_sub(1);
+                    if let Some(pos) = req_low.find("range: bytes=") {
+                        let range = &req_low[pos + "range: bytes=".len()..];
+                        let range = range.split(['\r', '\n']).next().unwrap_or("");
+                        if let Some((a, b)) = range.split_once('-') {
+                            if let Ok(s) = a.trim().parse::<usize>() {
+                                start = s.min(data.len().saturating_sub(1));
+                            }
+                            let b = b.trim().trim_end_matches(',');
+                            if let Ok(e) = b.parse::<usize>() {
+                                end = e.min(data.len().saturating_sub(1));
+                            }
+                        }
+                    }
+                    if end < start {
+                        end = data.len().saturating_sub(1);
+                    }
+                    let body = &data[start..=end];
+                    let has_range = req_low.contains("range:");
+                    let status_line = if has_range { "206 Partial Content" } else { "200 OK" };
+                    let head = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len(),
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body);
+                    let _ = stream.flush();
+                    served += 1;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if stop_flag.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+        served
+    });
+
+    let hls_dir = dir.join("hls");
+    let hls_dir_s = hls_dir.to_string_lossy().into_owned();
+    let manifest = hls_dir.join("index.m3u8");
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "add-destination", "target": hls_dir_s, "protocol": "hls", "encoding_preset": "h264-480p30-1500"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let dest = v["destination"].as_str().unwrap().to_string();
+    let url = format!("http://127.0.0.1:{port}/source.mp4");
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "publish", "destination": dest, "source": url}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let pubrec = &v["publish"];
+    assert_eq!(pubrec["inputKind"], "url", "{pubrec}");
+    let args = pubrec["commandArgs"].as_array().unwrap();
+    assert!(args.windows(2).any(|w| w[0] == "-i" && w[1] == url.as_str()), "{args:?}");
+    assert!(!args.iter().any(|a| a == "-stream_loop" || a == "-loop"), "{args:?}");
+
+    let ready = wait_for(Duration::from_secs(12), || {
+        manifest.is_file()
+            && std::fs::read_to_string(&manifest)
+                .map(|t| t.contains("#EXTM3U") && t.contains(".ts"))
+                .unwrap_or(false)
+    });
+    assert!(ready, "HTTP-source HLS manifest should be written: {:?}", std::fs::read_to_string(&manifest).ok());
+    let (st, v) = post(&mut state, "/api/v1/actions/output", json!({"action": "stop-broadcast"}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["outputs"]["broadcast"], false);
+    stop.store(true, Ordering::SeqCst);
+    let served = server.join().unwrap();
+    assert!(served >= 1, "mock HTTP media server should have served at least one request");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -564,6 +564,30 @@ impl MultistreamController {
         Ok(json!({ "transport": "http", "status": resp.status, "response": parse_body_json(&resp) }))
     }
 
+    /// Remove a destination: performs
+    /// `DELETE {base}/session/{sid}/destination/{id}` when a base URL and a
+    /// session are configured, otherwise removes locally. The local entry is
+    /// only removed after a successful remote call.
+    pub fn remote_remove_destination(&mut self, id: &str) -> Result<Value, String> {
+        if self.base_url.is_none() || self.session_id.is_none() {
+            let removed = self.remove_destination(id);
+            return Ok(json!({ "transport": "offline", "status": null, "removed": removed }));
+        }
+        let session = self.session_id.clone().unwrap_or_default();
+        let resp = self.transport_call(
+            "DELETE",
+            &endpoint_destination_id(&session, id),
+            None,
+        )?;
+        let removed = self.remove_destination(id);
+        Ok(json!({
+            "transport": "http",
+            "status": resp.status,
+            "response": parse_body_json(&resp),
+            "removed": removed,
+        }))
+    }
+
     /// Start the session: performs `POST {base}/session/{sid}/start`.
     pub fn remote_start(&mut self) -> Result<Value, String> {
         if self.base_url.is_none() {

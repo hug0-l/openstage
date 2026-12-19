@@ -497,6 +497,85 @@ impl ProgramRenderOptions {
     }
 }
 
+/// Filter-chain fragment applied to one layer's `[N:v]` input (before scale /
+/// setpts in the compositor). Shared by the program renderer and the
+/// authoritative keyed preview frame endpoint so both use the same chain.
+pub fn layer_keying_filter_suffix(keying: Option<&LayerKeying>) -> String {
+    let Some(k) = keying else {
+        return "format=yuv420p".to_string();
+    };
+    let mut chain = String::new();
+    if let Some(c) = &k.chroma {
+        chain.push_str(&format!(
+            "format=rgba,colorkey={}:{}:{}",
+            c.color, c.similarity, c.blend
+        ));
+        if c.despill {
+            let low = c.color.to_ascii_lowercase();
+            let dtype = if low == "blue" || low == "0x0000FF" { "blue" } else { "green" };
+            chain.push_str(&format!(",despill=type={dtype}"));
+        }
+        if let Some(l) = &k.luma {
+            chain.push_str(&format!(
+                ",format=yuva420p,lumakey={}:{}:{}",
+                l.threshold, l.tolerance, l.softness
+            ));
+        } else {
+            chain.push_str(",format=yuva420p");
+        }
+    } else if let Some(l) = &k.luma {
+        chain.push_str(&format!(
+            "format=yuva420p,lumakey={}:{}:{}",
+            l.threshold, l.tolerance, l.softness
+        ));
+    } else if k.preserve_alpha {
+        chain.push_str("format=yuva420p");
+    } else {
+        chain.push_str("format=yuv420p");
+    }
+    chain
+}
+
+/// Render the first (or `time_secs`-seeked) frame of `path` through the same
+/// keying filter chain used by the program compositor and return PNG bytes
+/// (RGBA, keyed-out pixels transparent). Width is capped by the caller.
+pub fn render_keyed_frame_png(
+    path: &str,
+    keying: Option<&LayerKeying>,
+    width: u32,
+    time_secs: Option<f64>,
+) -> Result<Vec<u8>, String> {
+    if !Path::new(path).is_file() {
+        return Err(format!("layer input not found: {path}"));
+    }
+    if !(16..=1920).contains(&width) {
+        return Err("width must be 16..=1920".into());
+    }
+    let mut cmd = Command::new(ffmpeg());
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    if let Some(t) = time_secs {
+        if !t.is_finite() || t < 0.0 || t > 86_400.0 {
+            return Err("time must be between 0 and 86400 seconds".into());
+        }
+        if t > 0.0 {
+            cmd.arg("-ss").arg(format!("{t:.3}"));
+        }
+    }
+    cmd.arg("-i").arg(path);
+    let suffix = layer_keying_filter_suffix(keying);
+    cmd.arg("-vf").arg(format!("{suffix},scale={width}:-2,format=rgba"));
+    cmd.args(["-frames:v", "1", "-an", "-f", "image2pipe", "-vcodec", "png", "-"]);
+    crate::hwaccel::apply_low_priority(&mut cmd, crate::hwaccel::low_priority_default());
+    let output = cmd.output().map_err(|e| format!("run ffmpeg: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    if output.stdout.is_empty() {
+        return Err("ffmpeg produced an empty keyed frame".into());
+    }
+    Ok(output.stdout)
+}
+
 /// Render `inputs` over a black canvas into `out`.
 pub fn render_composite(
     width: u32,
@@ -570,38 +649,7 @@ pub fn render_composite_with_options(
             let idx = i + 1;
             let label = format!("l{i}");
             let mut chain = format!("[{idx}:v]");
-            if let Some(k) = &input.keying {
-                if let Some(c) = &k.chroma {
-                    chain.push_str(&format!(
-                        "format=rgba,colorkey={}:{}:{}",
-                        c.color, c.similarity, c.blend
-                    ));
-                    if c.despill {
-                        let low = c.color.to_ascii_lowercase();
-                        let dtype = if low == "blue" || low == "0x0000FF" { "blue" } else { "green" };
-                        chain.push_str(&format!(",despill=type={dtype}"));
-                    }
-                    if let Some(l) = &k.luma {
-                        chain.push_str(&format!(
-                            ",format=yuva420p,lumakey={}:{}:{}",
-                            l.threshold, l.tolerance, l.softness
-                        ));
-                    } else {
-                        chain.push_str(",format=yuva420p");
-                    }
-                } else if let Some(l) = &k.luma {
-                    chain.push_str(&format!(
-                        "format=yuva420p,lumakey={}:{}:{}",
-                        l.threshold, l.tolerance, l.softness
-                    ));
-                } else if k.preserve_alpha {
-                    chain.push_str("format=yuva420p");
-                } else {
-                    chain.push_str("format=yuv420p");
-                }
-            } else {
-                chain.push_str("format=yuv420p");
-            }
+            chain.push_str(&layer_keying_filter_suffix(input.keying.as_ref()));
             if let (Some(w), Some(h)) = (input.width, input.height) {
                 chain.push_str(&format!(",scale={w}:{h}"));
             }

@@ -139,35 +139,58 @@ explicit `encoder` is strict and `device` is NVENC numeric index or `any`.
   (nested `keying` plus flattened fields), and are applied by program renders. The Keying / Filters
   dialog is available from the Inspector Chroma tab and Studio Tools and includes Render preview.
   Flattened chroma colors round-trip through the parser.
-- **Live monitor keying**: the Preview and Program monitors apply the configured program-layer
-  keying in the browser through a same-origin `<canvas>` pass (chroma color/similarity/blend/despill,
-  luma threshold/tolerance/softness and alpha passthrough). Keying is looked up per layer from
-  `ProgramConfig` (Preview uses the selected layer, Program the primary live layer); media elements
-  remain in place for transport/audio/analyser behaviour while the keyed canvas is shown, and the
-  monitor meta/caption marks keyed views. This browser pass is a client-side approximation of the
-  ffmpeg compositor (distance/softness/despill math differs slightly) and the ffmpeg render remains
-  authoritative.
+- **Authoritative live monitor keying**: `GET /api/v1/program/keyed-frame?layer=<0>&path=<media>&width=<16..1920>&t=<secs>`
+  renders a real PNG frame (RGBA, keyed-out pixels transparent) through the same ffmpeg keying
+  chain function used by the program compositor, using the selected `ProgramConfig` layer's
+  keying and either that layer's path or an explicit media `path`. The Preview and Program
+  monitors use this server frame when keying is configured (Preview: selected layer, Program:
+  primary live layer): the original media element stays mounted for transport/audio/metring,
+  while an overlaid server-keyed image is refreshed once for stills and about every 700 ms at
+  the video playhead for videos. Monitor meta/caption marks keyed views. The earlier browser
+  canvas approximation was removed; ffmpeg output is authoritative.
 - **Outbound live publishing**: `POST /api/v1/actions/output` supports `publish` / `unpublish`
   and `start-broadcast` with a media source (`source`/`input`/`media` body field, destination
   `location` file, or the configured/rendered program out file); `stop-broadcast` stops the
-  publisher. A real ffmpeg child process publishes RTMP/RTMPS (FLV), SRT/RIST/MPEG-TS/UDP/RTP/TCP
-  (MPEG-TS) and local HLS (`.m3u8` manifest or directory with `index.m3u8` segments); `rtsp`,
-  `dash`, remote HLS URLs and `webrtc` return `400` validation errors for live publish. Publishers
-  carry PID/status/start/stop/exit code/error/warnings/command args, acquire a hardware-acceleration
-  capacity permit (429 on capacity refusal), run with low-priority process settings and stop
-  gracefully by writing `q` to ffmpeg stdin with a bounded wait before a forced kill. Each
-  destination with a resolvable source renders through the selected encoding preset snapshot.
-  `GET /api/v1/publish` (and `POST /api/v1/publish` `status`/`publish`/`unpublish`) exposes live
-  status, active destination, records and recent history. Output Settings adds a **Publish media
-  source** field, **Publish now**, and publish status/warning rows.
+  publisher. Sources may be local files/still images (paced with `-re` and looped with
+  `-stream_loop -1` or `-loop 1`), `lavfi:<graph>` filter graphs (`-re -f lavfi -i <graph>`), or
+  network URLs (`rtmp`, `rtmps`, `rtsp`, `srt`, `http`, `https`, `udp`, `rtp`, `tcp`, `rist`)
+  passed directly to `-i` without looping. A real ffmpeg child process publishes RTMP/RTMPS
+  (FLV), SRT/RIST/MPEG-TS/UDP/RTP/TCP (MPEG-TS) and local HLS (`.m3u8` manifest or directory
+  with `index.m3u8` segments); `rtsp`, `dash`, remote HLS URLs and `webrtc` return `400`
+  validation errors for live publish.
+  Codec/container rules: RTMP/RTMPS (FLV) is restricted to H.264 video and AAC/none audio with
+  explicit validation errors; MPEG-TS accepts H.264/HEVC/VP9/AV1 with AAC/MP3/Opus/none audio;
+  local HLS uses MPEG-TS segments for H.264/HEVC and fMP4 segments (`init.mp4` +
+  `segment_%03d.m4s`) for VP9/AV1. The publisher probes the configured ffmpeg binary for
+  available encoders (`libx264`/`libopenh264`, `libx265`/`libkvazaar`, `libvpx-vp9`,
+  `libsvtav1`/`libaom-av1`/`librav1e`) and selects the first available encoder, returning clear
+  validation errors when no encoder or ffmpeg probe is available.
+  Audio/delay/captions: `audioTrackMap` pairs `source:destination` (0-based, sorted by
+  destination, duplicate destinations rejected) emit multiple `-map 0:a:<src>?` entries;
+  `track:N` selects `0:a:{N-1}?`, `none` emits `-an`, otherwise the first audio stream is used.
+  `streamDelayMs` applies real `tpad=start_duration=<s>:start_mode=add:color=black` video delay
+  and `adelay=<ms>:all=1` audio delay (`-af` for one track, per-output `-filter:a:N` for
+  multiple). `captionsCea608` adds `-a53cc 1` after probing that ffmpeg exposes `-a53cc` and
+  only for H.264/HEVC video (A/53 side-data pass-through); VP9/AV1 or ffmpeg builds without
+  `-a53cc` return explicit validation errors instead of silently storing the flag.
+  Publishers carry PID/status/start/stop/exit code/error/warnings/input kind/codec/encoder/
+  audio track sources/command args, acquire a hardware-acceleration capacity permit (429 on
+  capacity refusal), run with low-priority process settings and stop gracefully by writing `q`
+  to ffmpeg stdin with a bounded wait before a forced kill. `GET /api/v1/publish` (and
+  `POST /api/v1/publish` `status`/`publish`/`unpublish`) exposes live status, active
+  destination, records and recent history. Output Settings adds a **Publish media source**
+  field, **Publish now**, and publish status/warning rows.
 - **Multistream destination linking**: adding or updating a destination with
   `add_to_multistream` (default `true`) links it into the multistream controller with
   `rtmp_url = target` and `rtmp_key = stream_key`; when no session exists the default local
   session `openstage-session` (`region: default`, `transport: offline`) is created automatically
-  and an existing session is reused. Updates upsert by deterministic destination id, toggling the
-  flag off removes the controller destination, and removing an output destination unlinks it.
-  `multistreamSync` / `multistream` are returned by the output actions and `/api/v1/multistream`
-  stays in sync.
+  and an existing session is reused. Updates upsert by deterministic destination id. Toggling
+  the flag off and removing an output destination call
+  `MultistreamController::remote_remove_destination`: with a configured controller `base_url`
+  this sends a real `DELETE /session/{session}/destination/{id}` request before removing the
+  local entry (errors leave the local link intact and are reported in `multistreamSync`);
+  offline mode removes locally. `multistreamSync` / `multistream` are returned by the output
+  actions and `/api/v1/multistream` stays in sync.
 
 ## License
 OpenStage source code is licensed under the Apache License 2.0 (see `LICENSE`). This is the

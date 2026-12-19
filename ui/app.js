@@ -437,7 +437,8 @@
     'Publish failures': '發佈失敗',
     'Publisher warnings': '發佈器警告',
     'Stopped': '已停止',
-    'Failed': '失敗'
+    'Failed': '失敗',
+    'Keyed server preview': '伺服器去背預覽'
   };
 
   function detectLanguage() {
@@ -534,8 +535,8 @@
     ctx: null,
     nodes: { preview: null, master: null },
     failed: {},
-    preview: { key: null, path: null, kind: null, el: null, keyCanvas: null, keying: null, keyLoop: 0 },
-    program: { key: null, path: null, kind: null, el: null, keyCanvas: null, keying: null, keyLoop: 0 }
+    preview: { key: null, path: null, kind: null, el: null, keyImg: null, keyTimer: 0, keyLayer: null, keyPath: null, keySig: null, lastKeyTime: -1 },
+    program: { key: null, path: null, kind: null, el: null, keyImg: null, keyTimer: 0, keyLayer: null, keyPath: null, keySig: null, lastKeyTime: -1 }
   };
   var meter = { raf: 0 };
 
@@ -784,7 +785,7 @@
 
   function mediaUrl(path) { return '/api/v1/media?path=' + encodeURIComponent(path); }
 
-  /* ---------- live monitor keying (canvas, mirrors ProgramConfig layer keying) ---------- */
+  /* ---------- live monitor keying (authoritative server-rendered ffmpeg frame) ---------- */
 
   function monitorKeyingForLayer(layerIndex) {
     if (layerIndex == null || layerIndex < 0) return null;
@@ -795,155 +796,91 @@
     return null;
   }
 
-  function keyColorToRgb(raw) {
-    var s = String(raw || '').trim().toLowerCase();
-    var names = {
-      green: '00ff00', blue: '0000ff', red: 'ff0000', white: 'ffffff', black: '000000',
-      yellow: 'ffff00', cyan: '00ffff', aqua: '00ffff', magenta: 'ff00ff', fuchsia: 'ff00ff',
-      gray: '808080', grey: '808080', orange: 'ffa500', purple: '800080', lime: '00ff00',
-      navy: '000080', teal: '008080', maroon: '800000', olive: '808000', silver: 'c0c0c0'
-    };
-    if (names[s]) s = names[s];
-    if (s.indexOf('#') === 0) s = s.slice(1);
-    else if (s.indexOf('0x') === 0) s = s.slice(2);
-    if (!/^[0-9a-f]{6}$/.test(s)) return { r: 0, g: 255, b: 0 };
-    return {
-      r: parseInt(s.slice(0, 2), 16),
-      g: parseInt(s.slice(2, 4), 16),
-      b: parseInt(s.slice(4, 6), 16)
-    };
+  function keyedFrameUrl(layerIndex, path, timeSecs, width) {
+    var url = '/api/v1/program/keyed-frame?layer=' + encodeURIComponent(String(layerIndex))
+      + '&path=' + encodeURIComponent(String(path || ''))
+      + '&width=' + encodeURIComponent(String(width || 640));
+    if (timeSecs != null && isFinite(Number(timeSecs)) && Number(timeSecs) > 0) {
+      url += '&t=' + encodeURIComponent(Number(timeSecs).toFixed(2));
+    }
+    url += '&_=' + Date.now();
+    return url;
   }
 
-  function stopKeyLoop(role) {
+  function clearMonitorKeying(role, node) {
     var st = mediaState[role];
     if (!st) return;
-    if (st.keyLoop) {
-      window.cancelAnimationFrame(st.keyLoop);
-      st.keyLoop = 0;
+    if (st.keyTimer) {
+      window.clearInterval(st.keyTimer);
+      st.keyTimer = 0;
     }
+    st.keyLayer = null;
+    st.keyPath = null;
+    st.keySig = null;
+    st.lastKeyTime = -1;
+    if (st.keyImg) {
+      st.keyImg.hidden = true;
+      if (st.keyImg.parentNode) st.keyImg.parentNode.removeChild(st.keyImg);
+      st.keyImg = null;
+    }
+    if (node && node.style) node.style.visibility = '';
   }
 
-  function drawKeyedFrame(role) {
+  function refreshServerKeyedFrame(role, force) {
     var st = mediaState[role];
-    if (!st || !st.el || !st.keyCanvas || !st.keying) return;
-    var node = st.el, canvas = st.keyCanvas, keying = st.keying;
-    var w = 0, h = 0;
-    if (node.tagName === 'IMG') {
-      if (!node.complete || !node.naturalWidth) return;
-      w = node.naturalWidth;
-      h = node.naturalHeight;
-    } else if (node.tagName === 'VIDEO') {
-      if (node.readyState < 2 || !node.videoWidth) return;
-      w = node.videoWidth;
-      h = node.videoHeight;
-    } else {
-      return;
+    if (!st || !st.keyImg || !st.el || st.keyPath == null || st.keyLayer == null) return;
+    if (st.kind === 'video') {
+      var t = Number(st.el.currentTime) || 0;
+      if (!force && Math.abs(t - st.lastKeyTime) < 0.01) return;
+      st.lastKeyTime = t;
     }
-    var scale = Math.min(1, 640 / w);
-    var cw = Math.max(1, Math.round(w * scale));
-    var ch = Math.max(1, Math.round(h * scale));
-    if (canvas.width !== cw || canvas.height !== ch) {
-      canvas.width = cw;
-      canvas.height = ch;
-    }
-    var ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
-    ctx.clearRect(0, 0, cw, ch);
-    try { ctx.drawImage(node, 0, 0, cw, ch); } catch (e) { return; }
-    // Alpha-only passthrough: drawImage already preserves source transparency.
-    if (!keying.chroma && !keying.luma) return;
-    var img;
-    try { img = ctx.getImageData(0, 0, cw, ch); } catch (e) { return; }
-    var data = img.data;
-    var key = keying.chroma ? keyColorToRgb(keying.chroma.color) : null;
-    var sim = keying.chroma ? Math.max(0, Math.min(1, Number(keying.chroma.similarity) || 0)) : 0;
-    var blend = keying.chroma ? Math.max(0, Math.min(1, Number(keying.chroma.blend) || 0)) : 0;
-    var despill = !!(keying.chroma && keying.chroma.despill);
-    var despillGreen = despill && key && key.g >= key.r && key.g >= key.b;
-    var despillBlue = despill && key && key.b > key.g && key.b >= key.r;
-    var threshold = keying.luma ? Math.max(0, Math.min(1, Number(keying.luma.threshold) || 0)) : 0;
-    var tolerance = keying.luma ? Math.max(0, Math.min(1, Number(keying.luma.tolerance) || 0)) : 0;
-    var softness = keying.luma ? Math.max(0, Math.min(1, Number(keying.luma.softness) || 0)) : 0;
-    for (var i = 0; i < data.length; i += 4) {
-      var r = data[i], g = data[i + 1], b = data[i + 2];
-      var mask = 1;
-      if (keying.chroma && key) {
-        var dr = r - key.r, dg = g - key.g, db = b - key.b;
-        var dist = Math.sqrt((dr * dr + dg * dg + db * db) / 3) / 255;
-        if (dist <= sim) mask = 0;
-        else if (blend > 0 && dist < sim + blend) mask = Math.min(mask, (dist - sim) / blend);
-        if (despillGreen && g > Math.max(r, b)) g = Math.round(Math.max(r, b));
-        if (despillBlue && b > Math.max(r, g)) b = Math.round(Math.max(r, g));
-      }
-      if (keying.luma) {
-        var luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-        var low = threshold - tolerance;
-        if (luma <= low) {
-          mask = 0;
-        } else if (tolerance > 0 && luma < threshold + tolerance) {
-          var lm = (luma - low) / (2 * tolerance);
-          if (softness > 0) lm = lm * lm * (3 - 2 * lm);
-          mask = Math.min(mask, lm);
-        }
-      }
-      if (mask < 1 || g !== data[i + 1] || b !== data[i + 2]) {
-        data[i] = r;
-        data[i + 1] = g;
-        data[i + 2] = b;
-        data[i + 3] = Math.round(data[i + 3] * Math.max(0, Math.min(1, mask)));
-      }
-    }
-    ctx.putImageData(img, 0, 0);
+    st.keyImg.hidden = false;
+    st.keyImg.src = keyedFrameUrl(st.keyLayer, st.keyPath, st.kind === 'video' ? st.lastKeyTime : null, 640);
   }
 
-  function ensureKeyLoop(role) {
-    var st = mediaState[role];
-    if (!st || st.keyLoop || st.kind !== 'video') return;
-    function frame() {
-      st.keyLoop = 0;
-      if (!st.el || !st.keyCanvas || st.keyCanvas.hidden || !st.keying || st.kind !== 'video') return;
-      drawKeyedFrame(role);
-      st.keyLoop = window.requestAnimationFrame(frame);
-    }
-    st.keyLoop = window.requestAnimationFrame(frame);
-  }
-
-  function applyMonitorKeying(role, node, kind, keying) {
+  function applyMonitorKeying(role, node, kind, keying, path, layerIndex) {
     var st = mediaState[role];
     if (!st) return;
-    if (!node || (kind !== 'image' && kind !== 'video') || !keying) {
-      stopKeyLoop(role);
-      st.keying = null;
-      if (st.keyCanvas) {
-        st.keyCanvas.hidden = true;
-        if (st.keyCanvas.parentNode) st.keyCanvas.parentNode.removeChild(st.keyCanvas);
-        st.keyCanvas = null;
-      }
-      if (node && node.style) node.style.visibility = '';
+    if (!node || (kind !== 'image' && kind !== 'video') || !keying || !path) {
+      clearMonitorKeying(role, node);
       return;
     }
-    if (!st.keyCanvas || st.keyCanvas.parentNode !== node.parentNode) {
-      if (st.keyCanvas && st.keyCanvas.parentNode) st.keyCanvas.parentNode.removeChild(st.keyCanvas);
-      var canvas = document.createElement('canvas');
-      canvas.className = 'stage-media-el stage-media-keyed';
-      canvas.setAttribute('aria-label', 'Keyed monitor preview');
-      canvas.hidden = true;
-      if (node.parentNode) node.parentNode.appendChild(canvas);
-      st.keyCanvas = canvas;
+    if (!st.keyImg || !st.keyImg.parentNode) {
+      var img = document.createElement('img');
+      img.className = 'stage-media-el stage-media-keyed';
+      img.alt = t('Keyed server preview');
+      img.decoding = 'async';
+      img.addEventListener('error', function () {
+        img.hidden = true;
+        if (node && node.style) node.style.visibility = '';
+      });
+      img.addEventListener('load', function () {
+        img.hidden = false;
+        if (node && node.style && st.keyImg === img) node.style.visibility = 'hidden';
+      });
+      if (node.parentNode) node.parentNode.appendChild(img);
+      st.keyImg = img;
     }
-    st.keying = keying;
-    st.keyCanvas.hidden = false;
+    var sig = String(layerIndex) + '|' + String(path) + '|' + JSON.stringify(keying);
+    var changed = st.keySig !== sig;
+    st.keySig = sig;
+    st.keyLayer = layerIndex;
+    st.keyPath = path;
+    st.keyImg.hidden = false;
     if (node.style) node.style.visibility = 'hidden';
     if (kind === 'image') {
-      stopKeyLoop(role);
-      if (node.complete && node.naturalWidth) drawKeyedFrame(role);
-      else if (!node.getAttribute('data-key-listener')) {
-        node.setAttribute('data-key-listener', '1');
-        node.addEventListener('load', function () { drawKeyedFrame(role); });
+      if (st.keyTimer) {
+        window.clearInterval(st.keyTimer);
+        st.keyTimer = 0;
       }
-    } else {
-      ensureKeyLoop(role);
-      drawKeyedFrame(role);
+      if (changed) refreshServerKeyedFrame(role, true);
+    } else if (changed || !st.keyTimer) {
+      st.lastKeyTime = -1;
+      refreshServerKeyedFrame(role, true);
+      if (st.keyTimer) window.clearInterval(st.keyTimer);
+      st.keyTimer = window.setInterval(function () {
+        refreshServerKeyedFrame(role, false);
+      }, 700);
     }
   }
 
@@ -1127,29 +1064,25 @@
 
   function destroyPreviewElement() {
     var p = mediaState.preview;
-    stopKeyLoop('preview');
+    clearMonitorKeying('preview', p.el);
     if (p.el) {
       try { p.el.pause(); } catch (e) { /* ignore */ }
       detachAnalyser('preview');
       p.el = null;
     }
     p.kind = null;
-    p.keyCanvas = null;
-    p.keying = null;
     if (el.previewMediaHost) el.previewMediaHost.innerHTML = '';
   }
 
   function destroyProgramElement() {
     var g = mediaState.program;
-    stopKeyLoop('program');
+    clearMonitorKeying('program', g.el);
     if (g.el) {
       try { g.el.pause(); } catch (e) { /* ignore */ }
       detachAnalyser('master');
       g.el = null;
     }
     g.kind = null;
-    g.keyCanvas = null;
-    g.keying = null;
     if (el.programMediaHost) el.programMediaHost.innerHTML = '';
   }
 
@@ -1189,7 +1122,7 @@
         if (kind === 'video' || kind === 'audio') attachAnalyser(node, 'preview');
       }
     }
-    applyMonitorKeying('preview', p.el, p.kind, monitorKeyingForLayer(ui.selectedLayer));
+    applyMonitorKeying('preview', p.el, p.kind, monitorKeyingForLayer(ui.selectedLayer), p.path, ui.selectedLayer);
     var showMedia = usable && kind !== 'audio';
     if (el.previewMediaHost) {
       el.previewMediaHost.hidden = !showMedia;
@@ -1256,7 +1189,7 @@
         }
       }
     }
-    applyMonitorKeying('program', g.el, g.kind, monitorKeyingForLayer(primary.layer));
+    applyMonitorKeying('program', g.el, g.kind, monitorKeyingForLayer(primary.layer), path, primary.layer);
     var showMedia = usable && kind !== 'audio';
     if (el.programMediaHost) {
       el.programMediaHost.hidden = !showMedia;

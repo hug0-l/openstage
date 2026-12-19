@@ -853,9 +853,9 @@ live publish outputs and validation:
 
 | Destination protocol | ffmpeg output | Notes |
 |---|---|---|
-| `rtmp`, `rtmps` | `-f flv <composed destination>` | stream target + separate stream key composition preserved |
-| `srt`, `rist`, `mpegts`, `udp`, `rtp`, `tcp` | `-f mpegts <destination>` | `mpegts://host` targets are sent as `udp://host` for ffmpeg |
-| `hls` (local only) | `-f hls -hls_time 1 -hls_list_size 3 -hls_flags delete_segments+independent_segments ...` | `.m3u8` manifest path or directory (`index.m3u8` + `segment_%03d.ts` segments); local `.m3u8` paths are detected automatically, or pass `protocol: "hls"` with a directory path |
+| `rtmp`, `rtmps` | `-f flv <composed destination>` | H.264 video + AAC/none audio only (clear validation errors otherwise); stream target + separate stream key composition preserved |
+| `srt`, `rist`, `mpegts`, `udp`, `rtp`, `tcp` | `-f mpegts <destination>` | H.264/HEVC/VP9/AV1 video; AAC/MP3/Opus/none audio; `mpegts://host` targets are sent as `udp://host` for ffmpeg |
+| `hls` (local only) | `-f hls -hls_time 1 -hls_list_size 3 -hls_flags delete_segments+independent_segments ...` | H.264/HEVC use MPEG-TS segments (`segment_%03d.ts`); VP9/AV1 use fMP4 segments (`-hls_segment_type fmp4`, `init.mp4`, `segment_%03d.m4s`); manifest path or directory (`index.m3u8`); local `.m3u8` paths detected automatically or pass `protocol: "hls"` with a directory; ffmpeg runs with the HLS directory as working directory and relative manifest/segment names |
 | `rtsp`, `dash`, `webrtc`, remote HLS URLs | — | `400` validation error: live publish is not supported (or remote HLS URL unsupported) |
 
 Publishing is integrated with `/api/v1/actions/output`:
@@ -877,19 +877,47 @@ Publishing is integrated with `/api/v1/actions/output`:
   the stopped `publish` record plus `publishStatus`.
 - Removing a destination stops its publisher and removes it from multistream state.
 
+Publisher media sources:
+
+- Local files (`inputKind: "file"`, paced with `-re -stream_loop -1 -i`) and still images
+  (`inputKind: "image"`, `-re -loop 1 -i`) are looped.
+- Filter graphs: `lavfi:<graph>` (case-insensitive prefix; `inputKind: "lavfi"`) uses
+  `-re -f lavfi -i <graph>` without looping (e.g. `lavfi:testsrc=size=320x180:rate=25`).
+  An empty graph or one containing control characters returns `400`.
+- Network URLs with scheme `rtmp`, `rtmps`, `rtsp`, `srt`, `http`, `https`, `udp`, `rtp`,
+  `tcp`, `rist` (`inputKind: "url"`) are passed directly to `-i <url>` without looping or
+  `-re`; other schemes or empty hosts return `400`.
+
 Publisher process behavior:
 
-- ffmpeg arguments use the destination encoding preset snapshot (`libx264`/`libx265`, scale to
-  preset resolution, preset fps, destination bitrate with `-b:v/-maxrate/-bufsize`, audio codec
-  mapping with `-map 0:a:0?` or a selected `track:N` as `0:a:{N-1}?`, `-re`, `-stream_loop -1`
-  for files or `-loop 1` for still images, low-latency flags, generated HLS segment naming).
-  VP9/AV1 presets are rejected for live publish with a validation error.
+- ffmpeg arguments use the destination encoding preset snapshot. The publisher probes
+  `ffmpeg -encoders` (cached per binary) and picks the first available encoder:
+  `libx264`/`libopenh264` (h264), `libx265`/`libkvazaar` (hevc), `libvpx-vp9` (vp9),
+  `libsvtav1`/`libaom-av1`/`librav1e` (av1). An unavailable ffmpeg or missing encoder returns
+  an explicit validation error. Args include encoder tuning (`-preset veryfast -tune zerolatency`
+  for x264/x265, `-deadline realtime -cpu-used 8` for VP9, `-preset 10` for SVT-AV1,
+  `-cpu-used 8 -deadline realtime` for libaom-av1), scale to preset resolution, fps, bitrate
+  with `-b:v/-maxrate/-bufsize`, and output-specific muxer flags.
+- Audio routing: `audioTrackMap` explicit pairs `source:destination` (0-based, `0..=16`) are
+  sorted by destination index and mapped as multiple `-map 0:a:<source>?` entries; duplicate
+  destination indices or malformed pairs return `400`. With `"auto"` map, `audioTrack`
+  `track:N` maps `0:a:{N-1}?`, `mix`/empty maps `0:a:0?`, and `none` emits `-an` (map is
+  ignored). Audio codec mappings: aac→`aac`, opus→`libopus`, mp3→`libmp3lame`, pcm→`pcm_s16le`.
+- Stream delay: `streamDelayMs > 0` appends
+  `tpad=start_duration=<seconds>:start_mode=add:color=black` to the video filter chain and
+  `adelay=<ms>:all=1` to audio (`-af` for one mapped track, `-filter:a:N` per output track for
+  multiple mapped tracks).
+- CEA-608/708 captions: `captionsCea608: true` requires ffmpeg to expose `-a53cc` (detected
+  via `ffmpeg -h full`) and H.264 or HEVC video; when satisfied the args include `-a53cc 1`
+  (A/53 caption side-data pass-through from the source). VP9/AV1 video or ffmpeg builds
+  without `-a53cc` return explicit validation errors instead of silently storing the flag.
 - Each publisher acquires a hardware-acceleration capacity permit
   (`hwaccel::acquire_job` with `OPENSTAGE_PUBLISH_CAPACITY_WAIT_MS`, default 1500 ms); a
   capacity refusal returns `429` with the `capacity:` error. Processes run with the shared
   low-priority policy and `EncodeOptions` thread/filter-thread limits.
-- Status records expose `destination`, `protocol`, `outputFormat`, `outputTarget`,
-  `source`, `pid`, `status` (`publishing`/`stopped`/`failed`), `startedMs`, `stoppedMs`,
+- Status records expose `destination`, `protocol`, `outputFormat`, `outputTarget`, `source`,
+  `inputKind`, `videoCodec`, `encoder`, `audioCodec`, `audioTrackSources`, `streamDelayMs`,
+  `captionsMode`, `pid`, `status` (`publishing`/`stopped`/`failed`), `startedMs`, `stoppedMs`,
   `exitCode`, `error`, `warnings`, `commandArgs` and `ffmpeg`. Graceful stop writes `q` to
   ffmpeg stdin and waits up to `OPENSTAGE_PUBLISH_STOP_MS` (default 1500 ms) before a forced
   kill. Unexpected child exit is reaped on the next request: the record becomes `failed`
@@ -911,22 +939,43 @@ Destination actions synchronise `add_to_multistream` with the multistream contro
   created first. Existing sessions are reused.
 - The deterministic destination id is `dest-<16-hex FNV-1a of the composed destination>`.
   Adding/updating the same id upserts in place (no destination limit error for existing ids).
-- Setting `add_to_multistream: false` removes the controller destination; removing the output
-  destination unlinks it as well. Responses include `multistreamSync`
+- Setting `add_to_multistream: false` and removing the output destination call
+  `MultistreamController::remote_remove_destination(id)`. With a controller `base_url` and
+  session configured this sends `DELETE {base}/session/{session}/destination/{id}` (none of
+  the other remote methods are used); the local controller entry is removed only after the
+  remote call succeeds. Offline mode removes locally (`transport: "offline"`). Remote failures
+  are reported in `multistreamSync` (`{ ok: false, linked: true, error: "multistream transport: ..." }`)
+  and leave the local link intact for retry. Successful responses include `multistreamSync`
   (`{ ok, linked, destinationId, removed?, transport?, status?, error? }`) and the updated
   `multistream` state.
 - `/api/v1/multistream` and its persisted `multistream.json` reflect the linked destinations.
 
-## Live monitor keying (2026-12-19)
+## Authoritative program keyed frame endpoint (2026-12-19)
 
-The embedded Web GUI applies configured program-layer keying in the Preview and Program
-monitors using a same-origin `<canvas>` pass over the media element: chroma key
-(color/similarity/blend/despill), luma key (threshold/tolerance/softness) and alpha
-passthrough, looked up per layer from `ProgramConfig` (`GET /api/v1/program`). Preview uses
-the selected layer index; Program uses the primary live layer. The underlying image/video
-element stays mounted for transport, playback and WebAudio metering while the keyed canvas is
-shown, and monitor meta/caption text marks keyed views. This browser pass is an approximation
-of the ffmpeg compositor; `/api/v1/program/render` remains the authoritative keyed output.
+`GET /api/v1/program/keyed-frame` returns `image/png` (RGBA, keyed-out pixels transparent,
+`Cache-Control: no-store`) rendered by ffmpeg through the same
+`program::layer_keying_filter_suffix` chain used by the program compositor (chroma
+`colorkey` + `despill`, luma `lumakey`, alpha passthrough), followed by
+`scale=<width>:-2,format=rgba` and `-frames:v 1`.
+
+Query parameters:
+
+- `layer` (default `0`): 0-based `ProgramConfig` layer index supplying the keying chain (and
+  the default media path when `path` is omitted). Out-of-range layers return `404`.
+- `path` (optional): media file to key instead of that layer's configured path; missing or
+  non-file paths return `404`; control characters return `400`.
+- `width` / `w` (optional, default `640`, range `16..=1920`): output frame width; height keeps
+  the aspect ratio (`-2`).
+- `time` / `t` (optional, `0..=86400` seconds): `-ss` seek for video frames; invalid values
+  return `400`.
+
+Rendering failures return `400` with `{ "error": "keyed frame failed: ..." }`; non-GET
+requests return `405`. The embedded Web GUI uses this endpoint for Preview/Program monitor
+keying whenever the corresponding layer has keying configured: the media element stays
+mounted for transport/audio/metering, an overlaid `<img>` shows the server-keyed frame
+(refreshed once per config change for stills and about every 700 ms at the video playhead for
+videos), and monitor meta/caption marks keyed views. The earlier browser canvas approximation
+was removed (`app.js` builds `/api/v1/program/keyed-frame` URLs via `keyedFrameUrl`).
 
 ## Web GUI publish controls (2026-12-19)
 

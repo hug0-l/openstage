@@ -1325,7 +1325,8 @@ fn web_gui_exposes_output_editor_preset_manager_and_keying_panel() {
         "audio_track_map", "stream_delay_ms", "captions_cea608", "add_to_multistream",
         "estimatedMemoryMb", "Filter visible presets", "Filter visible presets",
         "publish-destination", "function onPublishDestination", "/api/v1/publish", "publishStatusText",
-        "function drawKeyedFrame", "function applyMonitorKeying", "function monitorKeyingForLayer", "function keyColorToRgb",
+        "function refreshServerKeyedFrame", "function applyMonitorKeying", "function monitorKeyingForLayer",
+        "function clearMonitorKeying", "/api/v1/program/keyed-frame", "keyedFrameUrl",
         "stage-media-keyed",
     ] {
         assert!(js.contains(hook), "app.js missing hook {hook}");
@@ -1344,6 +1345,7 @@ fn web_gui_exposes_output_editor_preset_manager_and_keying_panel() {
         "'Publish status:': '發佈狀態：'",
         "'Publish media source': '發佈媒體來源'",
         "'Publish now': '立即發佈'",
+        "'Keyed server preview': '伺服器去背預覽'",
     ] {
         assert!(js.contains(dict_entry), "app.js missing zh-Hant dictionary entry {dict_entry}");
     }
@@ -1533,4 +1535,201 @@ fn destination_add_to_multistream_links_and_unlinks_session_and_destination() {
     let list = v["multistream"]["destinationsList"].as_array().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["rtmpUrl"], "rtmp://studio/custom");
+}
+
+#[test]
+fn multistream_remote_delete_on_unlink_and_remove_uses_mock_controller() {
+    let (base, handle) = mock_controller(vec![
+        (200, r#"{"ok":true,"sessionId":"remote-s"}"#),
+        (200, r#"{"ok":true,"destinationId":"d"}"#),
+        (200, r#"{"ok":true,"deleted":true}"#),
+        (200, r#"{"ok":true,"destinationId":"d2"}"#),
+        (200, r#"{"ok":true,"deleted":true}"#),
+    ]);
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, v) = post(&mut state, "/api/v1/multistream", json!({"action": "set_base_url", "base_url": base}));
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/multistream",
+        json!({"action": "create_session", "session_id": "remote-s", "region": "us", "url": "local://remote"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["transport"], "http");
+
+    // Adding a destination with add_to_multistream=true POSTs to the remote controller.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "add-destination", "target": "rtmp://studio/live", "stream_key": "secret", "protocol": "rtmp"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let dest1 = v["destination"].as_str().unwrap().to_string();
+    let id1 = v["multistreamSync"]["destinationId"].as_str().unwrap().to_string();
+    assert_eq!(v["multistreamSync"]["ok"], true);
+    assert_eq!(v["multistreamSync"]["linked"], true);
+    assert_eq!(v["multistreamSync"]["transport"], "http");
+    assert_eq!(v["multistreamSync"]["status"], 200);
+    assert_eq!(v["multistream"]["destinationsList"].as_array().unwrap().len(), 1);
+
+    // Updating add_to_multistream=false sends DELETE /session/{sid}/destination/{id}.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "update-destination", "destination": dest1, "add_to_multistream": false}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["multistreamSync"]["ok"], true);
+    assert_eq!(v["multistreamSync"]["linked"], false);
+    assert_eq!(v["multistreamSync"]["removed"], true);
+    assert_eq!(v["multistreamSync"]["transport"], "http");
+    assert_eq!(v["multistreamSync"]["status"], 200);
+    assert_eq!(v["multistream"]["destinationsList"].as_array().unwrap().len(), 0);
+
+    // Second destination added, then remove-destination sends DELETE too.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "add-destination", "destination": "udp://239.0.0.1:5000", "add_to_multistream": true}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let dest2 = v["destination"].as_str().unwrap().to_string();
+    let id2 = v["multistreamSync"]["destinationId"].as_str().unwrap().to_string();
+    assert_eq!(v["multistreamSync"]["linked"], true);
+    assert_eq!(v["multistream"]["destinationsList"].as_array().unwrap().len(), 1);
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "remove-destination", "destination": dest2}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["multistreamSync"]["ok"], true);
+    assert_eq!(v["multistreamSync"]["removed"], true);
+    assert_eq!(v["multistreamSync"]["transport"], "http");
+    assert_eq!(v["multistreamSync"]["status"], 200);
+    assert_eq!(v["multistream"]["destinationsList"].as_array().unwrap().len(), 0);
+
+    let seen = handle.join().unwrap();
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    assert_eq!(seen[0].0, "PUT");
+    assert_eq!(seen[0].1, "/session/remote-s");
+    assert_eq!(seen[1].0, "POST");
+    assert_eq!(seen[1].1, "/session/remote-s/destination");
+    assert_eq!(seen[2].0, "DELETE");
+    assert_eq!(seen[2].1, format!("/session/remote-s/destination/{id1}"));
+    assert_eq!(seen[3].0, "POST");
+    assert_eq!(seen[3].1, "/session/remote-s/destination");
+    assert_eq!(seen[4].0, "DELETE");
+    assert_eq!(seen[4].1, format!("/session/remote-s/destination/{id2}"));
+    // Bodies carry the expected destination fields.
+    let added1: Value = serde_json::from_str(&seen[1].2).unwrap();
+    assert_eq!(added1["rtmpUrl"], "rtmp://studio/live");
+    assert_eq!(added1["rtmpKey"], "secret");
+}
+
+#[test]
+fn program_keyed_frame_endpoint_pixel_verifies_ffmpeg_chroma_key() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tmp_dir("keyed_frame");
+    let key_png = dir.join("green_redbox.png");
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x00FF00:s=160x90"])
+        .args(["-vf", "drawbox=x=40:y=20:w=40:h=40:color=red:t=fill", "-frames:v", "1"])
+        .arg(&key_png)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success());
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "configure-program",
+            "inputs": [{"path": key_png.to_string_lossy(), "x": 0, "y": 0, "width": 160, "height": 90}],
+            "width": 160, "height": 90, "fps": 25, "duration_secs": 0.4
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "configure-keying", "layer": 0,
+            "chroma_key": {"color": "green", "similarity": 0.35, "blend": 0.1, "despill": true}
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+
+    // Default path comes from the ProgramConfig layer, keying from the same layer.
+    let resp = state.handle_request("GET", "/api/v1/program/keyed-frame?layer=0", &[]);
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    assert_eq!(resp.content_type, "image/png");
+    assert_eq!(&resp.body[..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    let keyed_png = dir.join("keyed.png");
+    std::fs::write(&keyed_png, &resp.body).unwrap();
+    let raw = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&keyed_png)
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .output()
+        .unwrap();
+    assert!(raw.status.success(), "{}", String::from_utf8_lossy(&raw.stderr));
+    let w = 640usize;
+    let h = 360usize;
+    assert_eq!(raw.stdout.len(), w * h * 4, "decoded RGBA frame size");
+    let px = |x: usize, y: usize| -> (u8, u8, u8, u8) {
+        let o = (y * w + x) * 4;
+        (raw.stdout[o], raw.stdout[o + 1], raw.stdout[o + 2], raw.stdout[o + 3])
+    };
+    let bg = px(20, 20);
+    assert_eq!(bg.3, 0, "green background must be keyed transparent: {bg:?}");
+    let box_px = px(200, 120);
+    assert!(box_px.3 > 200 && box_px.0 > 140 && box_px.1 < 130, "red box must remain opaque red: {box_px:?}");
+
+    // Explicit `path` override keys another media file with the same layer keying.
+    let blue_png = dir.join("blue.png");
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=160x90"])
+        .args(["-frames:v", "1"])
+        .arg(&blue_png)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success());
+    let override_url = format!(
+        "/api/v1/program/keyed-frame?layer=0&path={}&width=320",
+        blue_png.to_string_lossy()
+    );
+    let resp2 = state.handle_request("GET", &override_url, &[]);
+    assert_eq!(resp2.status, 200, "{}", String::from_utf8_lossy(&resp2.body));
+    let blue_keyed = dir.join("blue_keyed.png");
+    std::fs::write(&blue_keyed, &resp2.body).unwrap();
+    let raw2 = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&blue_keyed)
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .output()
+        .unwrap();
+    assert!(raw2.status.success());
+    assert_eq!(raw2.stdout.len(), 320 * 180 * 4);
+    let c2 = (80 * 320 + 160) * 4;
+    let blue_px = (raw2.stdout[c2], raw2.stdout[c2 + 1], raw2.stdout[c2 + 2], raw2.stdout[c2 + 3]);
+    assert_eq!(blue_px.3, 255, "blue source must stay opaque under a green key: {blue_px:?}");
+    assert!(blue_px.2 > 140, "blue source pixel should stay blue: {blue_px:?}");
+
+    // Query validation and errors.
+    let r = state.handle_request("GET", "/api/v1/program/keyed-frame?layer=9", &[]);
+    assert_eq!(r.status, 404);
+    let r = state.handle_request("GET", "/api/v1/program/keyed-frame?layer=bad", &[]);
+    assert_eq!(r.status, 400);
+    let r = state.handle_request("GET", "/api/v1/program/keyed-frame?layer=0&width=9999", &[]);
+    assert_eq!(r.status, 400);
+    let r = state.handle_request("GET", "/api/v1/program/keyed-frame?layer=0&time=abc", &[]);
+    assert_eq!(r.status, 400);
+    let r = state.handle_request("GET", "/api/v1/program/keyed-frame?layer=0&path=C:/definitely/missing-frame.png", &[]);
+    assert_eq!(r.status, 404);
+    let r = state.handle_request("POST", "/api/v1/program/keyed-frame?layer=0", b"{}");
+    assert_eq!(r.status, 405);
+    let _ = std::fs::remove_dir_all(&dir);
 }

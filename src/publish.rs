@@ -31,6 +31,100 @@ pub const SUPPORTED_PUBLISH_PROTOCOLS: [&str; 9] = [
 /// Protocols recognized by the output model but rejected for live publish.
 pub const UNSUPPORTED_LIVE_PUBLISH: [&str; 3] = ["rtsp", "dash", "webrtc"];
 
+/// ffmpeg capabilities detected from the configured binary (cached per path).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct FfmpegCapabilities {
+    pub ffmpeg: String,
+    pub encoders: Vec<String>,
+    /// ffmpeg exposes the `-a53cc` option for A/53 closed-caption side data.
+    pub a53cc: bool,
+}
+
+static CAPABILITY_CACHE: Mutex<Option<FfmpegCapabilities>> = Mutex::new(None);
+
+/// Probe ffmpeg for available encoder names and the `-a53cc` option. Results
+/// are cached per ffmpeg binary path. Missing/unusable ffmpeg yields an empty
+/// capability set (callers return explicit validation errors).
+pub fn probe_ffmpeg_capabilities(bin: &str) -> FfmpegCapabilities {
+    if let Ok(guard) = CAPABILITY_CACHE.lock() {
+        if let Some(cached) = guard.as_ref() {
+            if cached.ffmpeg == bin {
+                return cached.clone();
+            }
+        }
+    }
+    let mut caps = FfmpegCapabilities {
+        ffmpeg: bin.to_string(),
+        encoders: Vec::new(),
+        a53cc: false,
+    };
+    if let Ok(out) = Command::new(bin).args(["-hide_banner", "-encoders"]).output() {
+        if out.status.success() {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            for line in text.lines() {
+                let toks: Vec<&str> = line.split_whitespace().collect();
+                if toks.len() >= 2
+                    && toks[0].chars().all(|c| matches!(c, 'V' | 'A' | 'S' | 'F' | 'X' | 'B' | 'D' | '.'))
+                    && toks[0].chars().any(|c| matches!(c, 'V' | 'A' | 'S'))
+                {
+                    caps.encoders.push(toks[1].to_string());
+                }
+            }
+        }
+    }
+    if let Ok(out) = Command::new(bin).args(["-hide_banner", "-h", "full"]).output() {
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        caps.a53cc = combined.contains("-a53cc");
+    }
+    caps.encoders.sort();
+    caps.encoders.dedup();
+    if let Ok(mut guard) = CAPABILITY_CACHE.lock() {
+        *guard = Some(caps.clone());
+    }
+    caps
+}
+
+fn pick_video_encoder(codec: &str, available: &[String]) -> Result<String, String> {
+    let candidates: &[&str] = match codec {
+        "h264" => &["libx264", "libopenh264"],
+        "hevc" => &["libx265", "libkvazaar"],
+        "vp9" => &["libvpx-vp9"],
+        "av1" => &["libsvtav1", "libaom-av1", "librav1e"],
+        other => {
+            return Err(format!(
+                "live publish does not support video codec '{other}' (supported: h264, hevc, vp9, av1)"
+            ))
+        }
+    };
+    for c in candidates {
+        if available.iter().any(|a| a == c) {
+            return Ok((*c).to_string());
+        }
+    }
+    Err(format!(
+        "no ffmpeg encoder available for video codec '{codec}' (need one of {})",
+        candidates.join(", ")
+    ))
+}
+
+fn ffmpeg_audio_encoder(codec: &str) -> &'static str {
+    match codec {
+        "aac" => "aac",
+        "opus" => "libopus",
+        "mp3" => "libmp3lame",
+        "pcm" => "pcm_s16le",
+        _ => "aac",
+    }
+}
+
 fn env_u64(name: &str, default: u64) -> u64 {
     std::env::var(name)
         .ok()
@@ -59,10 +153,6 @@ fn is_still_image(path: &str) -> bool {
         .any(|e| lower.ends_with(e))
 }
 
-fn ffmpeg_local_path(path: &str) -> String {
-    path.replace('\\', "/")
-}
-
 /// Complete plan for one live publisher (built and validated before spawning).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishPlan {
@@ -73,19 +163,30 @@ pub struct PublishPlan {
     /// Final output argument passed to ffmpeg (HLS manifest path for HLS).
     pub output_target: String,
     pub hls_dir: Option<String>,
+    /// HLS segment mode: MPEG-TS segments for H.264/HEVC, fMP4 for VP9/AV1.
+    pub hls_fmp4: bool,
     pub source: String,
+    /// `file`, `image`, `lavfi` or `url`.
+    pub input_kind: String,
+    pub video_codec: String,
     pub encoder: String,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    /// Canonical audio codec name (`aac`, `opus`, `mp3`, `pcm`, `none`).
     pub audio_codec: String,
     pub audio_bitrate_kbps: u32,
     pub audio_sample_rate: u32,
     pub audio_channels: u32,
     pub audio_track: String,
     pub audio_track_map: String,
+    /// Source audio stream indices (0-based) in output-track order.
+    pub audio_track_sources: Vec<u32>,
+    pub stream_delay_ms: u32,
     pub captions_cea608: bool,
+    /// `Some("a53cc")` when captions are embedded via ffmpeg A/53 side data.
+    pub captions_mode: Option<String>,
     pub threads: u32,
     pub filter_threads: u32,
     pub low_priority: bool,
@@ -100,7 +201,10 @@ impl PublishPlan {
             "outputFormat": self.output_format,
             "outputTarget": self.output_target,
             "hlsDir": self.hls_dir,
+            "hlsFmp4": self.hls_fmp4,
             "source": self.source,
+            "inputKind": self.input_kind,
+            "videoCodec": self.video_codec,
             "encoder": self.encoder,
             "width": self.width,
             "height": self.height,
@@ -112,7 +216,10 @@ impl PublishPlan {
             "audioChannels": self.audio_channels,
             "audioTrack": self.audio_track,
             "audioTrackMap": self.audio_track_map,
+            "audioTrackSources": self.audio_track_sources,
+            "streamDelayMs": self.stream_delay_ms,
             "captionsCea608": self.captions_cea608,
+            "captionsMode": self.captions_mode,
             "threads": self.threads,
             "filterThreads": self.filter_threads,
             "lowPriority": self.low_priority,
@@ -121,25 +228,75 @@ impl PublishPlan {
     }
 }
 
-/// Validate a destination + source and build its publisher plan.
-///
-/// `preset` supplies the codec/audio details of the destination encoding
-/// preset (or `None` to fall back to H.264/AAC defaults).
+/// Classify a publisher media source: `lavfi:<graph>`, network URL
+/// (`rtmp/rtmps/rtsp/srt/http/https/udp/rtp/tcp/rist`) or local file path.
+fn classify_source(source: &str) -> Result<(String, String), String> {
+    let low_prefix = source.len() >= 6 && source[..6].eq_ignore_ascii_case("lavfi:");
+    if low_prefix {
+        let graph = source[6..].trim();
+        if graph.is_empty() {
+            return Err("lavfi source requires a filter graph after 'lavfi:'".into());
+        }
+        if graph.chars().any(|c| c.is_control()) {
+            return Err("lavfi graph must not contain control characters".into());
+        }
+        return Ok(("lavfi".to_string(), graph.to_string()));
+    }
+    if source.contains("://") {
+        let (scheme, rest) = source.split_once("://").unwrap();
+        let scheme_low = scheme.to_ascii_lowercase();
+        if !matches!(
+            scheme_low.as_str(),
+            "rtmp" | "rtmps" | "rtsp" | "srt" | "http" | "https" | "udp" | "rtp" | "tcp" | "rist"
+        ) {
+            return Err(format!(
+                "unsupported publisher input URL scheme '{scheme}' (supported: rtmp, rtmps, rtsp, srt, http, https, udp, rtp, tcp, rist)"
+            ));
+        }
+        if rest.trim().is_empty() {
+            return Err("publisher input URL must include a host/path".into());
+        }
+        if source.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("publisher source URL must not contain whitespace or control characters".into());
+        }
+        return Ok(("url".to_string(), source.to_string()));
+    }
+    if !Path::new(source).is_file() {
+        return Err(format!("publish source not found or not a file/lavfi/URL: {source}"));
+    }
+    let kind = if is_still_image(source) { "image" } else { "file" };
+    Ok((kind.to_string(), source.to_string()))
+}
+
+/// Validate a destination + source and build its publisher plan, probing the
+/// configured ffmpeg binary for encoder availability and `-a53cc` support.
 pub fn plan_publish(
     entry: &DestinationEntry,
     preset: Option<&CatalogPreset>,
     source: &str,
 ) -> Result<PublishPlan, String> {
+    let bin = ffmpeg_bin();
+    let caps = probe_ffmpeg_capabilities(&bin);
+    plan_publish_with_capabilities(entry, preset, source, &caps)
+}
+
+/// Pure planning variant with explicit ffmpeg capabilities (used by unit tests
+/// and callers that already probed ffmpeg).
+pub fn plan_publish_with_capabilities(
+    entry: &DestinationEntry,
+    preset: Option<&CatalogPreset>,
+    source: &str,
+    caps: &FfmpegCapabilities,
+) -> Result<PublishPlan, String> {
     let source = source.trim();
     if source.is_empty() {
         return Err("'source' is required for live publish".into());
     }
-    if source.chars().any(|c| c.is_control()) {
+    if source.chars().any(|c| c.is_control()) && !source.to_ascii_lowercase().starts_with("lavfi:") {
         return Err("publish source must not contain control characters".into());
     }
-    if !Path::new(source).is_file() {
-        return Err(format!("publish source not found or not a file: {source}"));
-    }
+    let (input_kind, input_spec) = classify_source(source)?;
+    let _ = &input_spec;
     let raw_proto = entry.protocol.trim().to_ascii_lowercase();
     let dest = entry.destination.clone();
     let effective_proto = if raw_proto.is_empty() || raw_proto == "custom" {
@@ -164,8 +321,8 @@ pub fn plan_publish(
         ));
     }
 
-    let mut output_format;
-    let mut output_target;
+    let output_format: String;
+    let output_target: String;
     let mut hls_dir = None;
     match effective_proto.as_str() {
         "rtmp" | "rtmps" => {
@@ -228,9 +385,6 @@ pub fn plan_publish(
         _ => unreachable!("supported protocol matched above"),
     }
 
-    // Keep type inference happy for the initial placeholders.
-    let _ = (&mut output_format, &mut output_target);
-
     let default_fallback = CatalogPreset {
         id: String::new(),
         name: String::new(),
@@ -249,31 +403,95 @@ pub fn plan_publish(
         notes: String::new(),
     };
     let p = preset.unwrap_or(&default_fallback);
-    let encoder = match p.video_codec.as_str() {
-        "h264" => "libx264",
-        "hevc" => "libx265",
-        other => {
+    let video_codec = p.video_codec.trim().to_ascii_lowercase();
+    if caps.encoders.is_empty() {
+        return Err(format!(
+            "ffmpeg encoder probe failed for '{}' (is ffmpeg installed and runnable?)",
+            caps.ffmpeg
+        ));
+    }
+    // Container / codec compatibility validation before encoder probing.
+    match (output_format.as_str(), video_codec.as_str()) {
+        ("flv", "h264") => {}
+        ("flv", other) => {
             return Err(format!(
-                "live publish supports H.264 or HEVC video presets (preset uses '{other}')"
+                "RTMP/RTMPS (FLV) live publish supports H.264 video only (preset uses '{other}')"
             ))
         }
+        ("mpegts", "h264") | ("mpegts", "hevc") | ("mpegts", "vp9") | ("mpegts", "av1") => {}
+        ("hls", "h264") | ("hls", "hevc") | ("hls", "vp9") | ("hls", "av1") => {}
+        (fmt, other) => {
+            return Err(format!(
+                "live publish format '{fmt}' does not support video codec '{other}'"
+            ))
+        }
+    }
+    let hls_fmp4 = output_format == "hls" && matches!(video_codec.as_str(), "vp9" | "av1");
+    let audio_codec_name = {
+        let raw = p.audio_codec.trim().to_ascii_lowercase();
+        match raw.as_str() {
+            "aac" | "opus" | "mp3" | "pcm" | "none" => raw,
+            other => return Err(format!("unsupported preset audio codec '{other}'")),
+        }
     };
-    let width = if p.width > 0 { p.width } else { p.width };
+    match output_format.as_str() {
+        "flv" => {
+            if !matches!(audio_codec_name.as_str(), "aac" | "none") {
+                return Err(format!(
+                    "RTMP/RTMPS (FLV) live publish supports AAC audio only (preset uses '{audio_codec_name}')"
+                ));
+            }
+        }
+        "mpegts" => {
+            if !matches!(audio_codec_name.as_str(), "aac" | "mp3" | "opus" | "none") {
+                return Err(format!(
+                    "MPEG-TS live publish supports AAC, MP3, Opus or no audio (preset uses '{audio_codec_name}')"
+                ));
+            }
+        }
+        "hls" if hls_fmp4 => {
+            if !matches!(audio_codec_name.as_str(), "aac" | "opus" | "none") {
+                return Err(format!(
+                    "VP9/AV1 HLS (fMP4) live publish supports AAC, Opus or no audio (preset uses '{audio_codec_name}')"
+                ));
+            }
+        }
+        "hls" => {
+            if !matches!(audio_codec_name.as_str(), "aac" | "mp3" | "opus" | "none") {
+                return Err(format!(
+                    "HLS live publish supports AAC, MP3, Opus or no audio (preset uses '{audio_codec_name}')"
+                ));
+            }
+        }
+        _ => {}
+    }
+    let encoder = pick_video_encoder(&video_codec, &caps.encoders)?;
+
+    // CEA-608/708: embed via real ffmpeg A/53 caption side-data option when
+    // supported, otherwise reject explicitly instead of storing silently.
+    let mut captions_mode: Option<String> = None;
+    if entry.captions_cea608 {
+        if !matches!(video_codec.as_str(), "h264" | "hevc") {
+            return Err(format!(
+                "CEA-608/708 caption embedding via A/53 side data requires H.264 or HEVC video (preset uses '{video_codec}')"
+            ));
+        }
+        if !caps.a53cc {
+            return Err(format!(
+                "ffmpeg '{}' does not expose the -a53cc option required for CEA-608/708 caption embedding; disable captions_cea608 or use ffmpeg with A/53 caption support",
+                caps.ffmpeg
+            ));
+        }
+        captions_mode = Some("a53cc".to_string());
+    }
+
+    let width = p.width;
     let height = p.height;
     if (width == 0) != (height == 0) || (width > 0 && (width < 16 || height < 16)) {
         return Err("preset width/height must both be positive (>= 16) or both zero".into());
     }
     let fps = p.fps.max(1);
     let bitrate_kbps = if entry.bitrate_kbps > 0 { entry.bitrate_kbps } else { p.bitrate_kbps.max(64) };
-    let audio_codec = match p.audio_codec.as_str() {
-        "aac" => "aac",
-        "opus" => "libopus",
-        "mp3" => "libmp3lame",
-        "pcm" => "pcm_s16le",
-        "none" => "none",
-        _ => "aac",
-    }
-    .to_string();
     let audio_bitrate_kbps = p.audio_bitrate_kbps.max(32);
     let audio_sample_rate = p.audio_sample_rate.max(8000);
     let audio_channels = p.audio_channels.clamp(1, 8);
@@ -288,29 +506,81 @@ pub fn plan_publish(
         entry.audio_track_map.trim().to_string()
     };
 
+    // Audio source stream mapping. Explicit `audioTrackMap` pairs
+    // `source:destination` (both 0-based) are ordered by destination index;
+    // otherwise `audioTrack` `track:N` selects input stream N-1 or mix uses
+    // the first audio stream.
+    let mut audio_track_sources: Vec<u32> = Vec::new();
     let mut warnings = entry.warnings();
-    if entry.captions_cea608 {
-        warnings.push(
-            "CEA-608/708 caption embedding is not applied by the ffmpeg publisher; the flag stays stored on the destination."
-                .into(),
-        );
+    if audio_codec_name != "none" && audio_track != "none" {
+        if !audio_track_map.eq_ignore_ascii_case("auto") {
+            let mut pairs: Vec<(u32, u32)> = Vec::new();
+            for part in audio_track_map.split(',') {
+                let p = part.trim();
+                if p.is_empty() {
+                    continue;
+                }
+                let Some((s, d)) = p.split_once(':') else {
+                    return Err(format!(
+                        "invalid audio_track_map entry '{p}' (expected source:destination)"
+                    ));
+                };
+                let src: u32 = s
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("invalid audio_track_map source '{s}'"))?;
+                let dst: u32 = d
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("invalid audio_track_map destination '{d}'"))?;
+                if src > 16 || dst > 16 {
+                    return Err("audio_track_map source/destination indices must be 0..=16".into());
+                }
+                if pairs.iter().any(|(_, existing)| *existing == dst) {
+                    return Err(format!(
+                        "audio_track_map destination index {dst} is used more than once"
+                    ));
+                }
+                pairs.push((src, dst));
+            }
+            if pairs.is_empty() {
+                return Err("audio_track_map must contain at least one source:destination pair".into());
+            }
+            pairs.sort_by_key(|&(_, dst)| dst);
+            audio_track_sources = pairs.into_iter().map(|(src, _)| src).collect();
+            if audio_track.starts_with("track:") {
+                warnings.push(
+                    "audio_track_map overrides the single audio_track selection for this publisher."
+                        .into(),
+                );
+            }
+        } else if let Some(n) = audio_track.strip_prefix("track:") {
+            let t: u32 = n
+                .trim()
+                .parse()
+                .map_err(|_| "invalid audio_track selection (expected track:1..track:8)".to_string())?;
+            if t == 0 || t > 8 {
+                return Err("audio_track selection must be track:1..track:8".into());
+            }
+            audio_track_sources.push(t - 1);
+        } else {
+            audio_track_sources.push(0);
+        }
     }
-    if entry.stream_delay_ms >= 1000 {
-        warnings.push(
-            "Stream delay is not applied by the ffmpeg publisher; the delay value stays stored on the destination."
-                .into(),
-        );
+
+    if let Some(mode) = &captions_mode {
+        if mode == "a53cc" {
+            warnings.push(
+                "CEA-608/708: ffmpeg -a53cc 1 passes A/53 caption side data from the source into the output video."
+                    .into(),
+            );
+        }
     }
-    if audio_track.starts_with("track:") {
+    if entry.stream_delay_ms > 0 {
         warnings.push(format!(
-            "Publisher maps the requested audio track selection '{audio_track}' to the source audio stream."
+            "Stream delay of {} ms is applied via video tpad and audio adelay filters.",
+            entry.stream_delay_ms
         ));
-    }
-    if audio_track_map != "auto" {
-        warnings.push(
-            "Custom audio track maps are stored on the destination; the publisher maps the selected/first audio stream only."
-                .into(),
-        );
     }
     if output_format == "hls" {
         if let Some(dir) = &hls_dir {
@@ -325,24 +595,72 @@ pub fn plan_publish(
         output_format,
         output_target,
         hls_dir,
+        hls_fmp4,
         source: source.to_string(),
-        encoder: encoder.to_string(),
+        input_kind,
+        video_codec,
+        encoder,
         width,
         height,
         fps,
         bitrate_kbps,
-        audio_codec,
+        audio_codec: audio_codec_name,
         audio_bitrate_kbps,
         audio_sample_rate,
         audio_channels,
         audio_track,
         audio_track_map,
+        audio_track_sources,
+        stream_delay_ms: entry.stream_delay_ms,
         captions_cea608: entry.captions_cea608,
+        captions_mode,
         threads: opts.threads.max(1),
         filter_threads: opts.filter_threads.max(1),
         low_priority: opts.low_priority,
         warnings,
     })
+}
+
+/// ffmpeg input arguments for the plan's media source (file, still image,
+/// `lavfi:<graph>` or network URL). Local files/images are paced with `-re`
+/// and looped (`-stream_loop -1` or `-loop 1`); lavfi graphs are paced and
+/// network URLs are read directly.
+pub fn publisher_input_args(plan: &PublishPlan) -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    let push = |a: &mut Vec<String>, s: &str| a.push(s.to_string());
+    match plan.input_kind.as_str() {
+        "lavfi" => {
+            let graph = if plan.source.len() >= 6 && plan.source[..6].eq_ignore_ascii_case("lavfi:") {
+                plan.source[6..].trim()
+            } else {
+                plan.source.trim()
+            };
+            push(&mut a, "-re");
+            push(&mut a, "-f");
+            push(&mut a, "lavfi");
+            push(&mut a, "-i");
+            a.push(graph.to_string());
+        }
+        "url" => {
+            push(&mut a, "-i");
+            a.push(plan.source.clone());
+        }
+        "image" => {
+            push(&mut a, "-re");
+            push(&mut a, "-loop");
+            push(&mut a, "1");
+            push(&mut a, "-i");
+            a.push(plan.source.clone());
+        }
+        _ => {
+            push(&mut a, "-re");
+            push(&mut a, "-stream_loop");
+            push(&mut a, "-1");
+            push(&mut a, "-i");
+            a.push(plan.source.clone());
+        }
+    }
+    a
 }
 
 /// Build the ffmpeg argument vector (without the binary) for a plan.
@@ -358,52 +676,80 @@ pub fn ffmpeg_args(plan: &PublishPlan) -> Vec<String> {
     a.push(plan.filter_threads.max(1).to_string());
     push(&mut a, "-filter_complex_threads");
     a.push(plan.filter_threads.max(1).to_string());
-    push(&mut a, "-re");
-    if is_still_image(&plan.source) {
-        push(&mut a, "-loop");
-        push(&mut a, "1");
-    } else {
-        push(&mut a, "-stream_loop");
-        push(&mut a, "-1");
-    }
-    push(&mut a, "-i");
-    a.push(plan.source.clone());
+    a.extend(publisher_input_args(plan));
     push(&mut a, "-map");
     push(&mut a, "0:v:0");
-    if plan.audio_codec == "none" || plan.audio_track == "none" {
+    let audio_sources: Vec<u32> = if plan.audio_codec == "none" || plan.audio_track == "none" {
+        Vec::new()
+    } else {
+        plan.audio_track_sources.clone()
+    };
+    if audio_sources.is_empty() {
         push(&mut a, "-an");
     } else {
-        let audio_map = match plan.audio_track.strip_prefix("track:") {
-            Some(n) => {
-                let idx = n.trim().parse::<u32>().ok().map(|v| v.saturating_sub(1)).unwrap_or(0);
-                format!("0:a:{idx}?")
-            }
-            None => "0:a:0?".to_string(),
-        };
-        push(&mut a, "-map");
-        a.push(audio_map);
+        for src in &audio_sources {
+            push(&mut a, "-map");
+            a.push(format!("0:a:{src}?"));
+        }
         push(&mut a, "-c:a");
-        a.push(plan.audio_codec.clone());
+        push(&mut a, ffmpeg_audio_encoder(&plan.audio_codec));
         push(&mut a, "-b:a");
         a.push(format!("{}k", plan.audio_bitrate_kbps.max(32)));
         push(&mut a, "-ar");
         a.push(plan.audio_sample_rate.max(8000).to_string());
         push(&mut a, "-ac");
         a.push(plan.audio_channels.clamp(1, 8).to_string());
+        if plan.stream_delay_ms > 0 {
+            let delay_filter = format!("adelay={}:all=1", plan.stream_delay_ms);
+            if audio_sources.len() == 1 {
+                push(&mut a, "-af");
+                a.push(delay_filter);
+            } else {
+                for idx in 0..audio_sources.len() {
+                    push(&mut a, &format!("-filter:a:{idx}"));
+                    a.push(delay_filter.clone());
+                }
+            }
+        }
     }
     push(&mut a, "-c:v");
     a.push(plan.encoder.clone());
-    if plan.encoder == "libx264" || plan.encoder == "libx265" {
-        push(&mut a, "-preset");
-        push(&mut a, "veryfast");
-        push(&mut a, "-tune");
-        push(&mut a, "zerolatency");
+    match plan.encoder.as_str() {
+        "libx264" | "libx265" => {
+            push(&mut a, "-preset");
+            push(&mut a, "veryfast");
+            push(&mut a, "-tune");
+            push(&mut a, "zerolatency");
+        }
+        "libvpx-vp9" => {
+            push(&mut a, "-deadline");
+            push(&mut a, "realtime");
+            push(&mut a, "-cpu-used");
+            push(&mut a, "8");
+        }
+        "libsvtav1" => {
+            push(&mut a, "-preset");
+            push(&mut a, "10");
+        }
+        "libaom-av1" => {
+            push(&mut a, "-cpu-used");
+            push(&mut a, "8");
+            push(&mut a, "-deadline");
+            push(&mut a, "realtime");
+        }
+        _ => {}
     }
     let mut vf: Vec<String> = Vec::new();
     if plan.width > 0 && plan.height > 0 {
         vf.push(format!("scale={}:{}", plan.width, plan.height));
     }
     vf.push("format=yuv420p".to_string());
+    if plan.stream_delay_ms > 0 {
+        vf.push(format!(
+            "tpad=start_duration={:.3}:start_mode=add:color=black",
+            plan.stream_delay_ms as f64 / 1000.0
+        ));
+    }
     push(&mut a, "-vf");
     a.push(vf.join(","));
     push(&mut a, "-r");
@@ -417,6 +763,10 @@ pub fn ffmpeg_args(plan: &PublishPlan) -> Vec<String> {
     a.push(format!("{br}k"));
     push(&mut a, "-bufsize");
     a.push(format!("{}k", br.saturating_mul(2)));
+    if plan.captions_mode.as_deref() == Some("a53cc") {
+        push(&mut a, "-a53cc");
+        push(&mut a, "1");
+    }
     match plan.output_format.as_str() {
         "flv" => {
             push(&mut a, "-f");
@@ -432,14 +782,24 @@ pub fn ffmpeg_args(plan: &PublishPlan) -> Vec<String> {
             push(&mut a, "3");
             push(&mut a, "-hls_flags");
             push(&mut a, "delete_segments+independent_segments");
-            if let Some(dir) = &plan.hls_dir {
-                push(&mut a, "-hls_segment_filename");
-                a.push(format!(
-                    "{}/segment_%03d.ts",
-                    ffmpeg_local_path(dir.trim_end_matches(['/', '\\']))
-                ));
+            if plan.hls_dir.is_some() {
+                if plan.hls_fmp4 {
+                    push(&mut a, "-hls_segment_type");
+                    push(&mut a, "fmp4");
+                    push(&mut a, "-hls_fmp4_init_filename");
+                    push(&mut a, "init.mp4");
+                    push(&mut a, "-hls_segment_filename");
+                    push(&mut a, "segment_%03d.m4s");
+                } else {
+                    push(&mut a, "-hls_segment_filename");
+                    push(&mut a, "segment_%03d.ts");
+                }
             }
-            a.push(ffmpeg_local_path(&plan.output_target));
+            let manifest_name = Path::new(&plan.output_target)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| plan.output_target.clone());
+            a.push(manifest_name);
         }
         _ => {
             push(&mut a, "-f");
@@ -458,6 +818,13 @@ pub struct PublishRecord {
     pub output_format: String,
     pub output_target: String,
     pub source: String,
+    pub input_kind: String,
+    pub video_codec: String,
+    pub encoder: String,
+    pub audio_codec: String,
+    pub audio_track_sources: Vec<u32>,
+    pub stream_delay_ms: u32,
+    pub captions_mode: Option<String>,
     pub pid: Option<u32>,
     pub status: String,
     pub started_ms: u64,
@@ -477,6 +844,13 @@ impl PublishRecord {
             "outputFormat": self.output_format,
             "outputTarget": self.output_target,
             "source": self.source,
+            "inputKind": self.input_kind,
+            "videoCodec": self.video_codec,
+            "encoder": self.encoder,
+            "audioCodec": self.audio_codec,
+            "audioTrackSources": self.audio_track_sources,
+            "streamDelayMs": self.stream_delay_ms,
+            "captionsMode": self.captions_mode,
             "pid": self.pid,
             "status": self.status,
             "startedMs": self.started_ms,
@@ -497,6 +871,13 @@ fn record_from_plan(plan: &PublishPlan, command_args: &[String], ffmpeg: &str, n
         output_format: plan.output_format.clone(),
         output_target: plan.output_target.clone(),
         source: plan.source.clone(),
+        input_kind: plan.input_kind.clone(),
+        video_codec: plan.video_codec.clone(),
+        encoder: plan.encoder.clone(),
+        audio_codec: plan.audio_codec.clone(),
+        audio_track_sources: plan.audio_track_sources.clone(),
+        stream_delay_ms: plan.stream_delay_ms,
+        captions_mode: plan.captions_mode.clone(),
         pid,
         status: "publishing".to_string(),
         started_ms: now_ms,
@@ -656,6 +1037,11 @@ impl PublishManager {
         let bin = self.ffmpeg.clone();
         let mut cmd = Command::new(&bin);
         cmd.args(&args);
+        if plan.output_format == "hls" {
+            if let Some(dir) = &plan.hls_dir {
+                cmd.current_dir(dir);
+            }
+        }
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::null());
         cmd.stderr(Stdio::piped());
@@ -719,6 +1105,13 @@ impl PublishManager {
                 output_format: String::new(),
                 output_target: String::new(),
                 source: String::new(),
+                input_kind: String::new(),
+                video_codec: String::new(),
+                encoder: String::new(),
+                audio_codec: String::new(),
+                audio_track_sources: Vec::new(),
+                stream_delay_ms: 0,
+                captions_mode: None,
                 pid: None,
                 status: "stopped".into(),
                 started_ms: now_ms,
@@ -810,6 +1203,13 @@ impl PublishManager {
                     output_format: String::new(),
                     output_target: String::new(),
                     source: String::new(),
+                    input_kind: String::new(),
+                    video_codec: String::new(),
+                    encoder: String::new(),
+                    audio_codec: String::new(),
+                    audio_track_sources: Vec::new(),
+                    stream_delay_ms: 0,
+                    captions_mode: None,
                     pid: None,
                     status: "failed".into(),
                     started_ms: now_ms,
@@ -893,6 +1293,24 @@ mod tests {
     use crate::encoder_catalog::{builtin_by_id, default_preset};
     use crate::outputs::DestinationEntry;
 
+    fn caps_all() -> FfmpegCapabilities {
+        FfmpegCapabilities {
+            ffmpeg: "ffmpeg".into(),
+            encoders: [
+                "libx264", "libx265", "libvpx-vp9", "libsvtav1", "libaom-av1", "librav1e",
+                "libopenh264", "libkvazaar", "aac", "libopus", "libmp3lame",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            a53cc: true,
+        }
+    }
+
+    fn plan_with(entry: &DestinationEntry, preset: Option<&CatalogPreset>, source: &str) -> Result<PublishPlan, String> {
+        plan_publish_with_capabilities(entry, preset, source, &caps_all())
+    }
+
     fn entry(protocol: &str, dest: &str, target: &str) -> DestinationEntry {
         let mut e = DestinationEntry::new(dest, target, "", protocol);
         e.bitrate_kbps = 2500;
@@ -910,19 +1328,23 @@ mod tests {
         let src = temp_file("clip.mp4");
         let preset = default_preset();
 
-        let p = plan_publish(&entry("rtmp", "rtmp://studio/live/key", "rtmp://studio/live"), Some(&preset), &src).unwrap();
+        let p = plan_with(&entry("rtmp", "rtmp://studio/live/key", "rtmp://studio/live"), Some(&preset), &src).unwrap();
         assert_eq!(p.output_format, "flv");
         assert_eq!(p.output_target, "rtmp://studio/live/key");
+        assert_eq!(p.input_kind, "file");
         let args = ffmpeg_args(&p);
         assert!(args.windows(2).any(|w| w[0] == "-f" && w[1] == "flv"));
         assert_eq!(args.last().map(String::as_str), Some("rtmp://studio/live/key"));
         assert!(args.iter().any(|a| a == "libx264"));
         assert!(args.iter().any(|a| a == "veryfast"));
         assert!(args.iter().any(|a| a.contains("scale=1920:1080")));
-        assert!(args.iter().any(|a| a == "-re"));
-        assert!(args.iter().any(|a| a == "-stream_loop"));
+        assert!(args.windows(2).any(|w| w[0] == "-re" && w[1] == "-stream_loop"));
+        assert!(args.windows(2).any(|w| w[0] == "-map" && w[1] == "0:a:0?"));
+        assert!(args.windows(2).any(|w| w[0] == "-c:a" && w[1] == "aac"));
+        assert!(args.windows(2).any(|w| w[0] == "-f" && w[1] == "flv"));
+        assert!(!args.iter().any(|a| a == "-a53cc"));
 
-        let p = plan_publish(&entry("rtmps", "rtmps://studio/live/key", "rtmps://studio/live"), Some(&preset), &src).unwrap();
+        let p = plan_with(&entry("rtmps", "rtmps://studio/live/key", "rtmps://studio/live"), Some(&preset), &src).unwrap();
         assert_eq!(p.output_format, "flv");
         assert!(ffmpeg_args(&p).windows(2).any(|w| w[0] == "-f" && w[1] == "flv"));
 
@@ -936,7 +1358,7 @@ mod tests {
                 _ => "tcp://studio:9000",
             };
             let e = entry(proto, dest, dest);
-            let p = plan_publish(&e, Some(&preset), &src).unwrap();
+            let p = plan_with(&e, Some(&preset), &src).unwrap();
             assert_eq!(p.output_format, "mpegts", "{proto}");
             let args = ffmpeg_args(&p);
             assert!(args.windows(2).any(|w| w[0] == "-f" && w[1] == "mpegts"), "{proto}: {args:?}");
@@ -949,11 +1371,75 @@ mod tests {
     }
 
     #[test]
+    fn input_kinds_file_image_lavfi_and_network_urls() {
+        let file_src = temp_file("input_clip.mp4");
+        let img_src = temp_file("input_still.png");
+        let preset = default_preset();
+        let e = entry("udp", "udp://239.0.0.1:5000", "udp://239.0.0.1:5000");
+
+        let p = plan_with(&e, Some(&preset), &file_src).unwrap();
+        assert_eq!(p.input_kind, "file");
+        let args = ffmpeg_args(&p);
+        assert!(args.windows(2).any(|w| w[0] == "-re" && w[1] == "-stream_loop"));
+        assert!(args.iter().any(|a| a == "-1"));
+        assert!(args.windows(2).any(|w| w[0] == "-i" && w[1] == file_src));
+
+        let p = plan_with(&e, Some(&preset), &img_src).unwrap();
+        assert_eq!(p.input_kind, "image");
+        let args = ffmpeg_args(&p);
+        assert!(args.windows(2).any(|w| w[0] == "-re" && w[1] == "-loop"));
+        assert!(args.windows(2).any(|w| w[0] == "-loop" && w[1] == "1"));
+        assert!(!args.iter().any(|a| a == "-stream_loop"));
+
+        // lavfi graph does not need to exist on disk and is passed with -f lavfi.
+        let lavfi = "lavfi:testsrc=size=160x90:rate=25";
+        let p = plan_with(&e, Some(&preset), lavfi).unwrap();
+        assert_eq!(p.input_kind, "lavfi");
+        assert_eq!(p.source, lavfi);
+        let args = ffmpeg_args(&p);
+        assert!(args.windows(2).any(|w| w[0] == "-f" && w[1] == "lavfi"));
+        assert!(args.windows(2).any(|w| w[0] == "-i" && w[1] == "testsrc=size=160x90:rate=25"));
+        assert!(!args.iter().any(|a| a == "-stream_loop" || a == "-loop"));
+        let p = plan_with(&e, Some(&preset), "LAVFI:sine=frequency=440").unwrap();
+        assert_eq!(p.input_kind, "lavfi");
+        assert!(ffmpeg_args(&p).windows(2).any(|w| w[0] == "-i" && w[1] == "sine=frequency=440"));
+
+        // Network URLs for allowed input schemes: direct -i, no loop.
+        for url in [
+            "rtmp://127.0.0.1/live/in",
+            "rtmps://127.0.0.1/live/in",
+            "rtsp://127.0.0.1/stream",
+            "srt://127.0.0.1:9000",
+            "http://127.0.0.1:8080/media.mp4",
+            "https://127.0.0.1:8443/media.mp4",
+            "udp://239.0.0.1:5000",
+            "tcp://127.0.0.1:9000",
+        ] {
+            let p = plan_with(&e, Some(&preset), url).unwrap();
+            assert_eq!(p.input_kind, "url", "{url}");
+            let args = ffmpeg_args(&p);
+            assert!(args.windows(2).any(|w| w[0] == "-i" && w[1] == url), "{url}: {args:?}");
+            assert!(!args.iter().any(|a| a == "-stream_loop" || a == "-loop"), "{url}");
+        }
+
+        // Validation errors for empty lavfi graph, bad scheme, missing file.
+        assert!(plan_with(&e, Some(&preset), "lavfi:").is_err());
+        let err = plan_with(&e, Some(&preset), "ftp://127.0.0.1/file").unwrap_err();
+        assert!(err.contains("unsupported publisher input URL scheme"), "{err}");
+        let err = plan_with(&e, Some(&preset), "http://").unwrap_err();
+        assert!(err.contains("must include a host/path"), "{err}");
+        let err = plan_with(&e, Some(&preset), "C:/definitely/missing-source.mp4").unwrap_err();
+        assert!(err.contains("publish source not found"), "{err}");
+        let _ = std::fs::remove_file(&file_src);
+        let _ = std::fs::remove_file(&img_src);
+    }
+
+    #[test]
     fn plan_local_hls_and_unsupported_protocols() {
         let src = temp_file("hls_source.mp4");
         let preset = builtin_by_id("h264-480p30-1500").unwrap();
 
-        let p = plan_publish(
+        let p = plan_with(
             &entry("hls", "C:/out/live/index.m3u8", "C:/out/live/index.m3u8"),
             Some(&preset),
             &src,
@@ -962,47 +1448,112 @@ mod tests {
         assert_eq!(p.output_format, "hls");
         assert_eq!(p.output_target, "C:/out/live/index.m3u8");
         assert_eq!(p.hls_dir.as_deref(), Some("C:/out/live"));
+        assert!(!p.hls_fmp4);
         let args = ffmpeg_args(&p);
         assert!(args.windows(2).any(|w| w[0] == "-f" && w[1] == "hls"));
         assert!(args.iter().any(|a| a.contains("segment_%03d.ts")));
-        assert_eq!(args.last().map(String::as_str), Some("C:/out/live/index.m3u8"));
+        assert!(!args.iter().any(|a| a == "-hls_segment_type"));
+        assert_eq!(args.last().map(String::as_str), Some("index.m3u8"));
+        assert_eq!(p.output_target, "C:/out/live/index.m3u8");
 
-        let p = plan_publish(&entry("hls", "C:/out/hlsdir", "C:/out/hlsdir"), Some(&preset), &src).unwrap();
+        let p = plan_with(&entry("hls", "C:/out/hlsdir", "C:/out/hlsdir"), Some(&preset), &src).unwrap();
         assert_eq!(p.output_target, "C:/out/hlsdir/index.m3u8");
         assert_eq!(p.hls_dir.as_deref(), Some("C:/out/hlsdir"));
 
         // Legacy custom protocol with .m3u8 destination infers local HLS.
         let mut legacy = entry("custom", "C:/out/legacy/stream.m3u8", "C:/out/legacy/stream.m3u8");
         legacy.name = String::new();
-        let p = plan_publish(&legacy, Some(&preset), &src).unwrap();
+        let p = plan_with(&legacy, Some(&preset), &src).unwrap();
         assert_eq!(p.protocol, "hls");
         assert_eq!(p.output_format, "hls");
 
-        // Remote HLS URL rejected.
-        let remote = entry("hls", "https://cdn.example/live/key", "https://cdn.example/live");
-        let err = plan_publish(&remote, Some(&preset), &src).unwrap_err();
-        assert!(err.contains("remote HLS URL"), "{err}");
+        // VP9/AV1 presets are allowed for local HLS via fMP4 segments.
+        let vp9 = builtin_by_id("webrtc-720p30-2500").unwrap();
+        let p = plan_with(&entry("hls", "C:/out/vp9", "C:/out/vp9"), Some(&vp9), &src).unwrap();
+        assert_eq!(p.output_format, "hls");
+        assert!(p.hls_fmp4);
+        assert_eq!(p.encoder, "libvpx-vp9");
+        assert_eq!(p.audio_codec, "opus");
+        let args = ffmpeg_args(&p);
+        assert!(args.windows(2).any(|w| w[0] == "-hls_segment_type" && w[1] == "fmp4"));
+        assert!(args.iter().any(|a| a.contains("init.mp4")));
+        assert!(args.iter().any(|a| a.contains("segment_%03d.m4s")));
+        assert!(args.windows(2).any(|w| w[0] == "-c:v" && w[1] == "libvpx-vp9"));
+        assert!(args.windows(2).any(|w| w[0] == "-deadline" && w[1] == "realtime"));
 
-        // rtsp / dash / webrtc rejected with clear errors.
+        let mut av1 = default_preset();
+        av1.video_codec = "av1".into();
+        let p = plan_with(&entry("hls", "C:/out/av1", "C:/out/av1"), Some(&av1), &src).unwrap();
+        assert_eq!(p.encoder, "libsvtav1");
+        assert!(p.hls_fmp4);
+        let args = ffmpeg_args(&p);
+        assert!(args.windows(2).any(|w| w[0] == "-c:v" && w[1] == "libsvtav1"));
+        assert!(args.windows(2).any(|w| w[0] == "-preset" && w[1] == "10"));
+
+        // MPEG-TS transports allow VP9/AV1 (tested against ffmpeg muxer).
+        for (codec, encoder) in [("vp9", "libvpx-vp9"), ("av1", "libsvtav1")] {
+            let mut pr = default_preset();
+            pr.video_codec = codec.into();
+            let p = plan_with(&entry("udp", "udp://239.0.0.1:5000", "udp://239.0.0.1:5000"), Some(&pr), &src).unwrap();
+            assert_eq!(p.output_format, "mpegts");
+            assert_eq!(p.encoder, encoder);
+            let args = ffmpeg_args(&p);
+            assert!(args.windows(2).any(|w| w[0] == "-f" && w[1] == "mpegts"));
+            assert!(args.windows(2).any(|w| w[0] == "-c:v" && w[1] == encoder));
+        }
+
+        // RTMP/FLV remains H.264 + AAC only, with explicit validation.
+        for codec in ["vp9", "av1", "hevc"] {
+            let mut pr = default_preset();
+            pr.video_codec = codec.into();
+            let err = plan_with(&entry("rtmp", "rtmp://studio/live", "rtmp://studio/live"), Some(&pr), &src).unwrap_err();
+            assert!(err.contains("RTMP/RTMPS (FLV) live publish supports H.264 video only"), "{codec}: {err}");
+        }
+        let mut opus = default_preset();
+        opus.audio_codec = "opus".into();
+        let err = plan_with(&entry("rtmp", "rtmp://studio/live", "rtmp://studio/live"), Some(&opus), &src).unwrap_err();
+        assert!(err.contains("supports AAC audio only"), "{err}");
+        let mut pcm = default_preset();
+        pcm.audio_codec = "pcm".into();
+        let err = plan_with(&entry("udp", "udp://239.0.0.1:5000", "udp://239.0.0.1:5000"), Some(&pcm), &src).unwrap_err();
+        assert!(err.contains("MPEG-TS live publish supports AAC, MP3, Opus or no audio"), "{err}");
+        let mut vp9_mp3 = vp9.clone();
+        vp9_mp3.audio_codec = "mp3".into();
+        let err = plan_with(&entry("hls", "C:/out/vp9", "C:/out/vp9"), Some(&vp9_mp3), &src).unwrap_err();
+        assert!(err.contains("VP9/AV1 HLS (fMP4)"), "{err}");
+
+        // Encoder availability detection drives selection and validation.
+        let mut caps = caps_all();
+        caps.encoders = vec!["libx264".into()];
+        let err = plan_publish_with_capabilities(&entry("udp", "udp://239.0.0.1:5000", "udp://239.0.0.1:5000"), Some(&vp9), &src, &caps).unwrap_err();
+        assert!(err.contains("no ffmpeg encoder available") && err.contains("libvpx-vp9"), "{err}");
+        let mut caps_alt = caps_all();
+        caps_alt.encoders = vec!["libaom-av1".into()];
+        let p = plan_publish_with_capabilities(&entry("udp", "udp://239.0.0.1:5000", "udp://239.0.0.1:5000"), Some(&av1), &src, &caps_alt).unwrap();
+        assert_eq!(p.encoder, "libaom-av1");
+        assert!(ffmpeg_args(&p).windows(2).any(|w| w[0] == "-c:v" && w[1] == "libaom-av1"));
+        let mut caps_none = caps_all();
+        caps_none.encoders.clear();
+        let err = plan_publish_with_capabilities(&entry("rtmp", "rtmp://studio/live", "rtmp://studio/live"), Some(&preset), &src, &caps_none).unwrap_err();
+        assert!(err.contains("ffmpeg encoder probe failed"), "{err}");
+
+        // Remote HLS URL rejected; rtsp/dash/webrtc rejected.
+        let remote = entry("hls", "https://cdn.example/live/key", "https://cdn.example/live");
+        let err = plan_with(&remote, Some(&preset), &src).unwrap_err();
+        assert!(err.contains("remote HLS URL"), "{err}");
         for proto in ["rtsp", "dash", "webrtc"] {
             let e = entry(proto, "rtsp://cam/stream", "rtsp://cam/stream");
-            let err = plan_publish(&e, Some(&preset), &src).unwrap_err();
+            let err = plan_with(&e, Some(&preset), &src).unwrap_err();
             assert!(err.contains("live publish is not supported for protocol"), "{proto}: {err}");
             assert!(err.contains(proto), "{proto}: {err}");
         }
-        // Missing source / missing preset codec validation.
-        let err = plan_publish(&entry("rtmp", "rtmp://studio/live", "rtmp://studio/live"), Some(&preset), "").unwrap_err();
+        let err = plan_with(&entry("rtmp", "rtmp://studio/live", "rtmp://studio/live"), Some(&preset), "").unwrap_err();
         assert!(err.contains("'source' is required"), "{err}");
-        let err = plan_publish(&entry("rtmp", "rtmp://studio/live", "rtmp://studio/live"), Some(&preset), "C:/definitely/missing.mp4").unwrap_err();
-        assert!(err.contains("publish source not found"), "{err}");
-        let vp9 = builtin_by_id("webrtc-720p30-2500").unwrap();
-        let err = plan_publish(&entry("rtmp", "rtmp://studio/live", "rtmp://studio/live"), Some(&vp9), &src).unwrap_err();
-        assert!(err.contains("H.264 or HEVC"), "{err}");
         let _ = std::fs::remove_file(&src);
     }
 
     #[test]
-    fn audio_selection_and_warnings_are_reflected_in_args() {
+    fn audio_mapping_delay_and_captions_are_applied_in_args() {
         let src = temp_file("audio_source.mp4");
         let preset = default_preset();
         let mut e = entry("udp", "udp://239.0.0.1:5000", "udp://239.0.0.1:5000");
@@ -1010,19 +1561,72 @@ mod tests {
         e.audio_track_map = "1:0,2:1".into();
         e.captions_cea608 = true;
         e.stream_delay_ms = 2500;
-        let p = plan_publish(&e, Some(&preset), &src).unwrap();
+        let p = plan_with(&e, Some(&preset), &src).unwrap();
+        assert_eq!(p.audio_track_sources, vec![1, 2]);
+        assert_eq!(p.captions_mode.as_deref(), Some("a53cc"));
+        assert_eq!(p.stream_delay_ms, 2500);
         let args = ffmpeg_args(&p);
-        let pos = args.iter().position(|a| a == "-map").unwrap();
-        assert_eq!(args[pos + 1], "0:v:0");
-        assert_eq!(args[pos + 2], "-map");
-        assert_eq!(args[pos + 3], "0:a:1?");
+        assert!(args.windows(2).any(|w| w[0] == "-map" && w[1] == "0:a:1?"));
+        assert!(args.windows(2).any(|w| w[0] == "-map" && w[1] == "0:a:2?"));
+        assert!(args.windows(2).any(|w| w[0] == "-a53cc" && w[1] == "1"));
+        let vf = args.iter().find(|a| a.starts_with("scale=") || a.contains("tpad=")).unwrap();
+        assert!(vf.contains("tpad=start_duration=2.500:start_mode=add:color=black"), "{vf}");
+        assert!(args.windows(2).any(|w| w[0] == "-filter:a:0" && w[1] == "adelay=2500:all=1"));
+        assert!(args.windows(2).any(|w| w[0] == "-filter:a:1" && w[1] == "adelay=2500:all=1"));
         assert!(p.warnings.iter().any(|w| w.contains("CEA-608/708")));
-        assert!(p.warnings.iter().any(|w| w.contains("Stream delay")));
-        assert!(p.warnings.iter().any(|w| w.contains("audio track maps")));
+        assert!(p.warnings.iter().any(|w| w.contains("overrides")));
+        assert!(p.warnings.iter().any(|w| w.contains("Stream delay of 2500 ms is applied")));
 
-        e.audio_track = "none".into();
-        let p = plan_publish(&e, Some(&preset), &src).unwrap();
-        assert!(ffmpeg_args(&p).iter().any(|a| a == "-an"));
+        // Single track selection + single track delay uses -af adelay.
+        let mut single = entry("tcp", "tcp://127.0.0.1:9000", "tcp://127.0.0.1:9000");
+        single.audio_track = "track:3".into();
+        single.stream_delay_ms = 400;
+        let p = plan_with(&single, Some(&preset), &src).unwrap();
+        assert_eq!(p.audio_track_sources, vec![2]);
+        let args = ffmpeg_args(&p);
+        assert!(args.windows(2).any(|w| w[0] == "-map" && w[1] == "0:a:2?"));
+        assert!(args.windows(2).any(|w| w[0] == "-af" && w[1] == "adelay=400:all=1"));
+        assert!(args.iter().any(|a| a.contains("tpad=start_duration=0.400")));
+
+        // audio_track none disables audio and audio filters.
+        single.audio_track = "none".into();
+        single.audio_track_map = "1:0,2:1".into();
+        let p = plan_with(&single, Some(&preset), &src).unwrap();
+        assert!(p.audio_track_sources.is_empty());
+        let args = ffmpeg_args(&p);
+        assert!(args.iter().any(|a| a == "-an"));
+        assert!(!args.iter().any(|a| a.contains("adelay=")));
+
+        // Destination formatting/sort: 2:1,1:0 orders by destination index.
+        let mut sorted = entry("tcp", "tcp://127.0.0.1:9000", "tcp://127.0.0.1:9000");
+        sorted.audio_track_map = "2:1,1:0".into();
+        let p = plan_with(&sorted, Some(&preset), &src).unwrap();
+        assert_eq!(p.audio_track_sources, vec![1, 2]);
+        let args = ffmpeg_args(&p);
+        let a1 = args.iter().position(|x| x == "0:a:1?").unwrap();
+        let a2 = args.iter().position(|x| x == "0:a:2?").unwrap();
+        assert!(a1 < a2);
+        // Duplicate destination indices rejected.
+        sorted.audio_track_map = "1:0,2:0".into();
+        let err = plan_with(&sorted, Some(&preset), &src).unwrap_err();
+        assert!(err.contains("used more than once"), "{err}");
+
+        // Captions capability/container validation.
+        let mut capt = entry("udp", "udp://239.0.0.1:5000", "udp://239.0.0.1:5000");
+        capt.captions_cea608 = true;
+        let mut caps_no_cc = caps_all();
+        caps_no_cc.a53cc = false;
+        let err = plan_publish_with_capabilities(&capt, Some(&preset), &src, &caps_no_cc).unwrap_err();
+        assert!(err.contains("-a53cc") && err.contains("CEA-608/708"), "{err}");
+        let vp9 = builtin_by_id("webrtc-720p30-2500").unwrap();
+        let err = plan_publish_with_capabilities(&capt, Some(&vp9), &src, &caps_all()).unwrap_err();
+        assert!(err.contains("H.264 or HEVC"), "{err}");
+        // H.264 + AAC captions succeed for FLV as well.
+        let mut rtmp_capt = entry("rtmp", "rtmp://studio/live/key", "rtmp://studio/live");
+        rtmp_capt.captions_cea608 = true;
+        let p = plan_with(&rtmp_capt, Some(&preset), &src).unwrap();
+        assert_eq!(p.captions_mode.as_deref(), Some("a53cc"));
+        assert!(ffmpeg_args(&p).windows(2).any(|w| w[0] == "-a53cc" && w[1] == "1"));
         let _ = std::fs::remove_file(&src);
     }
 }

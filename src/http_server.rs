@@ -752,16 +752,30 @@ impl ServerState {
         };
         let id = Self::ms_destination_id(dest);
         if !entry.add_to_multistream {
-            let removed = self.multistream.remove_destination(&id);
-            if removed {
-                self.persist_multistream();
-            }
-            return json!({
-                "ok": true,
-                "linked": false,
-                "removed": removed,
-                "destinationId": id,
-            });
+            return match self.multistream.remote_remove_destination(&id) {
+                Ok(info) => {
+                    let removed = info.get("removed").and_then(Value::as_bool).unwrap_or(false);
+                    let transport = info.get("transport").cloned().unwrap_or(Value::Null);
+                    if removed || transport == "http" {
+                        self.persist_multistream();
+                    }
+                    json!({
+                        "ok": true,
+                        "linked": false,
+                        "removed": removed,
+                        "destinationId": id,
+                        "transport": transport,
+                        "status": info.get("status").cloned().unwrap_or(Value::Null),
+                    })
+                }
+                Err(e) => json!({
+                    "ok": false,
+                    "linked": true,
+                    "removed": false,
+                    "destinationId": id,
+                    "error": e,
+                }),
+            };
         }
         if self.multistream.session_id.is_none() {
             let created = if self.multistream.base_url.is_some() {
@@ -1244,10 +1258,27 @@ impl ServerState {
                     let now = self.now_ms();
                     let stopped = self.publish.stop(&dest, now, None);
                     let id = Self::ms_destination_id(&dest);
-                    let removed = self.multistream.remove_destination(&id);
-                    if removed {
-                        self.persist_multistream();
-                    }
+                    let ms_sync = match self.multistream.remote_remove_destination(&id) {
+                        Ok(info) => {
+                            let removed = info.get("removed").and_then(Value::as_bool).unwrap_or(false);
+                            if removed || info.get("transport").and_then(Value::as_str) == Some("http") {
+                                self.persist_multistream();
+                            }
+                            json!({
+                                "ok": true,
+                                "removed": removed,
+                                "destinationId": id,
+                                "transport": info.get("transport").cloned().unwrap_or(Value::Null),
+                                "status": info.get("status").cloned().unwrap_or(Value::Null),
+                            })
+                        }
+                        Err(e) => json!({
+                            "ok": false,
+                            "removed": false,
+                            "destinationId": id,
+                            "error": e,
+                        }),
+                    };
                     let publish_status = self.publish.status_json();
                     let ms_state = self.multistream.to_json();
                     if let Some(m) = value.as_object_mut() {
@@ -1255,10 +1286,7 @@ impl ServerState {
                         if let Some(rec) = stopped {
                             m.insert("publish".into(), rec.to_json());
                         }
-                        m.insert(
-                            "multistreamSync".into(),
-                            json!({ "ok": true, "removed": removed, "destinationId": id }),
-                        );
+                        m.insert("multistreamSync".into(), ms_sync);
                         m.insert("multistream".into(), ms_state);
                     }
                 }
@@ -2085,6 +2113,60 @@ impl ServerState {
         }
     }
 
+    /// `GET /api/v1/program/keyed-frame?layer=<0-based>&path=<media>&width=<16..1920>&t=<secs>`
+    /// — authoritative server-keyed preview frame (PNG, RGBA) rendered with the
+    /// same ffmpeg keying chain as the program compositor. `layer` selects the
+    /// `ProgramConfig` layer whose keying is applied; `path` optionally
+    /// overrides the media being displayed (defaults to that layer's path).
+    fn handle_keyed_frame(&self, target: &str) -> ServerResponse {
+        let err = |status: u16, msg: String| ServerResponse::json(status, &json!({ "error": msg }), None);
+        let layer = match query_param(target, "layer") {
+            Some(raw) => match raw.trim().parse::<usize>() {
+                Ok(n) => n,
+                Err(_) => return err(400, "'layer' must be a non-negative integer".into()),
+            },
+            None => 0,
+        };
+        let Some(layer_cfg) = self.program.inputs.get(layer) else {
+            return err(
+                404,
+                format!(
+                    "program layer {layer} not configured ({} program layer(s) configured)",
+                    self.program.inputs.len()
+                ),
+            );
+        };
+        let path = query_param(target, "path")
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| layer_cfg.path.clone());
+        if path.chars().any(|c| c.is_control()) {
+            return err(400, "'path' must not contain control characters".into());
+        }
+        if !Path::new(&path).is_file() {
+            return err(404, format!("keyed frame media not found: {path}"));
+        }
+        let width = match query_param(target, "width").or_else(|| query_param(target, "w")) {
+            Some(raw) => match raw.trim().parse::<u32>() {
+                Ok(w) if (16..=1920).contains(&w) => w,
+                _ => return err(400, "'width' must be an integer 16..=1920".into()),
+            },
+            None => 640,
+        };
+        let time_secs = match query_param(target, "time").or_else(|| query_param(target, "t")) {
+            Some(raw) => match raw.trim().parse::<f64>() {
+                Ok(t) if t.is_finite() && (0.0..=86_400.0).contains(&t) => Some(t),
+                _ => return err(400, "'time' must be a finite number 0..=86400".into()),
+            },
+            None => None,
+        };
+        match crate::program::render_keyed_frame_png(&path, layer_cfg.keying.as_ref(), width, time_secs) {
+            Ok(bytes) => ServerResponse::new(200, "image/png", bytes, None)
+                .with_header("Cache-Control", "no-store"),
+            Err(e) => err(400, format!("keyed frame failed: {e}")),
+        }
+    }
+
     /// Route a GET `/api/v1/media?path=<file>` (or `?shot=<1-based id>`) request.
     /// Serves local image/video/audio files referenced by shots with `GET`/`206`
     /// byte-range support; unknown types or unreadable files return `404`.
@@ -2168,6 +2250,9 @@ impl ServerState {
                 }
                 if clean == "/api/v1/media" {
                     return self.handle_media(target, range_header);
+                }
+                if clean == "/api/v1/program/keyed-frame" {
+                    return self.handle_keyed_frame(target);
                 }
                 if let Some(asset) = ui::asset(clean) {
                     return ServerResponse::new(200, asset.content_type, asset.body.into_bytes(), None);
