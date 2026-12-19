@@ -608,3 +608,125 @@ OpenStage-owned member set for the outputs/recording state model (`OutputState`)
 `recording_path`; `snapshots` lists the real paths of PNG snapshot files written to
 `settings.snapshots_dir` (not just file names).
 `broadcast` and `recordToDisk` are independent; at most one destination is active at a time.
+
+## Real audio analysis -> meters + latency governor (2026-12-19)
+
+`POST /api/v1/audio/analyze` (alias `POST /api/v1/actions/audio-analyze`) and
+`GET /api/v1/audio/analysis` (last report). Request body:
+
+```json
+{
+  "path": "C:/media/voice.wav",
+  "block_ms": 10,
+  "start_ns": 0,
+  "min_db": -60,
+  "max_db": 0,
+  "include_timeline": false,
+  "feed_av_sync": true,
+  "fixed_latency_seconds": 0.0,
+  "maximum_latency_seconds": 1.0,
+  "max_delay_us": 0,
+  "video_timestamp_ms": null,
+  "channels": 2,
+  "sample_rate": 48000
+}
+```
+
+- `.wav` files are parsed natively in pure Rust (PCM 8/16/24/32-bit and IEEE float
+  32/64-bit, any channel count/sample rate). Other media are decoded to `s16le` with
+  `ffmpeg` (`FFMPEG_BIN` overrides the binary); a missing binary or decode failure returns
+  `400` with a descriptive error (`ffmpeg is not available ...` / `ffmpeg decode failed: ...`).
+- Each channel runs one real `AudioMeter` over the per-block peak amplitude, timestamped
+  from the sample clock (`start_ns + block_start * 1e9 / sample_rate`). The analyzed
+  ballistics replace the server meter channels exposed by `GET /api/v1/audio/meters`.
+- With `feed_av_sync` (default `true`): the real per-block timestamp deltas (block
+  duration in microseconds) are pushed into the latency governor queue window, the
+  applied latency is resolved from the latency configuration (default target
+  `66,666 us` when the fixed target is 0), `audio_running` is set, and one
+  `check_and_adjust` step commits or tolerates the residual computed from the actual
+  queue average. `video_timestamp_ms` (optional) sets the video/audio timestamp
+  averages from the given video timestamp and the measured audio duration; without it
+  the residual path runs with `delta_us = 0`.
+- Response: `{ "ok": true, "analysis": { format, sample_rate, channels, frames,
+  duration_secs, duration_ms, block_ms, block_frames, blocks, start_ns, end_ns,
+  queue_samples, queued_avg_us, meters: [{ channel, blocks, max_linear, rms_linear,
+  max_clamped_db, last_amplitude, clamped_db, smoothed, peak, peak_db, format_db,
+  anchor_ts_ns, peak_ts_ns, dirty_min, dirty_max, timeline?, timeline_truncated? }] },
+  "avSync": { fed, result, total_us, residual_us, queued_avg_us, queue_sample_count,
+  queue_window_blocks, applied_latency_us, max_delay_us, extra_audio_delay_us,
+  video_leads_us, adjustments, delta_us, events, state }, "meters": {...} }`.
+
+## Stinger / transition timing (2026-12-19)
+
+`POST /api/v1/stinger/render` accepts `clip_a`, `clip_b`, `out`, `offset_secs`
+(default 1.0; where the stinger begins on the main timeline), optional `stinger_movie`,
+`useAudio` (alias `use_audio`), `inOffsetTime` (alias `in_offset_secs`), `outOffsetTime`
+(alias `out_offset_secs`) and `stinger_movie_duration_secs` (otherwise probed with
+`ffprobe`; still images have none).
+
+- `inOffsetTime` (movie seconds, default `0.0`) is when clip B appears; the A -> B swap
+  happens at `offset_secs + inOffsetTime` (`swap_time_secs`).
+- `outOffsetTime` (movie seconds, defaults to the movie duration) ends the stinger
+  window and the swap window at `offset_secs + outOffsetTime` (`end_time_secs`).
+- Validation: negative offsets, `outOffsetTime <= inOffsetTime`, `inOffsetTime` at or
+  past the movie duration, or `outOffsetTime` past the movie duration return `400`.
+- A stinger movie longer than 5 s is a non-blocking warning: `warnings` contains
+  `... may not be suitable` and the render still succeeds.
+- `useAudio: true` mixes the stinger movie's own audio stream (when present) over the
+  A/B audio crossfade aligned with the swap window; `false` renders video only.
+- Without `stinger_movie` the legacy crossfade path (`offset_secs`, `duration_secs`)
+  is used and the response keeps `{ ok, out, size_bytes, offset_secs, duration_secs,
+  use_audio, timing, warnings }`.
+
+## Transition bank in `.wcst` documents (2026-12-19)
+
+`Document` stores the transition bank on the `<document>` attributes
+`transition_0_unique_id`, `transition_1_unique_id`, `transition_2_unique_id` (default
+`"-- SMOOTH --"` each) and `transition_selected` (default slot `1`; omitted from the
+saved XML when it equals the default). `POST /api/v1/transition-bank` updates the bank
+and the open document; `POST /api/v1/actions/save` writes the fields; opening a `.wcst`
+via `POST /api/v1/actions/open` restores the bank exposed by `GET /api/v1/transition-bank`.
+
+## Program compositor wired to output actions (2026-12-19)
+
+`POST /api/v1/actions/output` additions:
+
+- `{"action":"configure-program", "inputs":[{"path":"...","x":0,"y":0,"width":640,"height":360}], "width":1280, "height":720, "fps":25, "duration_secs":1.0, "out":"C:/out/preview.mp4"}`
+  stores the compositor configuration (up to 8 layers). `GET /api/v1/program` returns
+  `{ config, lastRender, renderCount }`.
+- `start-broadcast` and starting `toggle-record` invoke the ffmpeg program compositor
+  when inputs are configured (stored or supplied in the request body) and attach
+  `programRender` (`{ ok, out, size_bytes, width, height, duration_secs, fps, layers,
+  triggeredBy, status }`) to the 200 response. Without an explicit `out`, broadcast
+  renders to `<temp>/openstage_program_renders/broadcast_NNN.program.mp4`; recording
+  derives `<recording_path>.program.mp4` (or `recording_NNN.program.mp4` in a
+  directory-style path). A render failure returns `400` with `error` and
+  `programRender: { ok: false, error }` and leaves the output state unchanged.
+- Stopping broadcast/recording does not render.
+
+## Multistream optional HTTP transport and persistence (2026-12-19)
+
+`POST /api/v1/multistream` actions: `set_base_url` (`base_url`; bare `host:port`
+values receive the `http://` scheme, other schemes are rejected), `create_session`,
+`add_destination`, `start`, `stop`, `check`, `fail`, `delete`, `set_limits`.
+
+- With no base URL the controller stays offline (local state machine, response
+  `transport: "offline"`).
+- With a base URL the std `TcpStream` HTTP/1.1 client sends `PUT /session/{id}`,
+  `POST /session/{id}/destination`, `POST /session/{id}/start`,
+  `POST /session/{id}/stop` and `DELETE /session/{id}`; non-2xx or connection errors
+  return `502` with `error` starting `multistream transport:` and leave the local
+  state machine unchanged. Exchanges are listed in `state.transportLog`.
+- State JSON now includes `baseUrl`, `transport` (`http` | `offline`) and
+  `transportLog`.
+- When a settings path is configured (or `OPENSTAGE_MULTISTREAM_PATH` is set),
+  controller state is persisted as `multistream.json` next to the settings file and
+  reloaded by a fresh server state.
+
+## Web GUI Studio Tools (2026-12-19)
+
+The embedded Web GUI exposes a Studio Tools dialog (`#open-studio-tools`) with
+controls for program compositor configuration/render, stinger render
+(`inOffsetTime`/`outOffsetTime`/`useAudio`), multistream session/destination actions
+and base URL, real audio analysis, and live meters / A/V sync / transition-bank
+displays fed by the polling loop.

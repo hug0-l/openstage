@@ -11,13 +11,126 @@ fn ffmpeg() -> String {
     std::env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".to_string())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LayerInput {
     pub path: String,
     pub x: i32,
     pub y: i32,
     pub width: Option<u32>,
     pub height: Option<u32>,
+}
+
+impl LayerInput {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "path": self.path,
+            "x": self.x,
+            "y": self.y,
+            "width": self.width,
+            "height": self.height,
+        })
+    }
+}
+
+/// Parse a JSON array of layer objects (`{"path": "...", "x": 0, "y": 0,
+/// "width"?: u32, "height"?: u32}`).
+pub fn parse_layer_inputs(value: &Value) -> Result<Vec<LayerInput>, String> {
+    let Some(items) = value.as_array() else {
+        return Err("inputs must be an array".into());
+    };
+    if items.len() > 8 {
+        return Err("at most 8 layers are supported".into());
+    }
+    let mut inputs = Vec::with_capacity(items.len());
+    for (i, layer) in items.iter().enumerate() {
+        let Some(l) = layer.as_object() else {
+            return Err(format!("inputs[{i}] must be an object"));
+        };
+        let Some(path) = l.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+            return Err(format!("inputs[{i}].path is required"));
+        };
+        inputs.push(LayerInput {
+            path: path.to_string(),
+            x: l.get("x").and_then(Value::as_i64).unwrap_or(0) as i32,
+            y: l.get("y").and_then(Value::as_i64).unwrap_or(0) as i32,
+            width: l.get("width").and_then(Value::as_u64).map(|v| v as u32),
+            height: l.get("height").and_then(Value::as_u64).map(|v| v as u32),
+        });
+    }
+    Ok(inputs)
+}
+
+/// Persistent program compositor configuration used by output actions
+/// (`configure-program` / `start-broadcast` / `toggle-record`).
+#[derive(Debug, Clone, Default)]
+pub struct ProgramConfig {
+    pub inputs: Vec<LayerInput>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<u32>,
+    pub duration_secs: Option<f64>,
+    pub out: Option<String>,
+}
+
+impl ProgramConfig {
+    pub fn apply_json(&mut self, o: &serde_json::Map<String, Value>) -> Result<(), String> {
+        if let Some(v) = o.get("inputs") {
+            if v.is_null() {
+                self.inputs.clear();
+            } else {
+                self.inputs = parse_layer_inputs(v)?;
+            }
+        }
+        if let Some(v) = o.get("width") {
+            if !v.is_null() {
+                self.width = Some(v.as_u64().ok_or("width must be an integer")? as u32);
+            }
+        }
+        if let Some(v) = o.get("height") {
+            if !v.is_null() {
+                self.height = Some(v.as_u64().ok_or("height must be an integer")? as u32);
+            }
+        }
+        if let Some(v) = o.get("fps") {
+            if !v.is_null() {
+                self.fps = Some(v.as_u64().ok_or("fps must be an integer")? as u32);
+            }
+        }
+        if let Some(v) = o.get("duration_secs") {
+            if !v.is_null() {
+                let d = v.as_f64().ok_or("duration_secs must be a number")?;
+                if !(0.1..=3600.0).contains(&d) {
+                    return Err("duration_secs must be 0.1..=3600".into());
+                }
+                self.duration_secs = Some(d);
+            }
+        }
+        if let Some(v) = o.get("out").or_else(|| o.get("program_out")) {
+            match v {
+                Value::Null => self.out = None,
+                Value::String(s) if s.trim().is_empty() => self.out = None,
+                Value::String(s) => self.out = Some(s.trim().to_string()),
+                _ => return Err("out must be a string".into()),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "inputs": self.inputs.iter().map(LayerInput::to_json).collect::<Vec<_>>(),
+            "width": self.width.unwrap_or(1920),
+            "height": self.height.unwrap_or(1080),
+            "fps": self.fps.unwrap_or(25),
+            "duration_secs": self.duration_secs.unwrap_or(1.0),
+            "out": self.out,
+        })
+    }
+
+    pub fn width(&self) -> u32 { self.width.unwrap_or(1920) }
+    pub fn height(&self) -> u32 { self.height.unwrap_or(1080) }
+    pub fn fps(&self) -> u32 { self.fps.unwrap_or(25) }
+    pub fn duration_secs(&self) -> f64 { self.duration_secs.unwrap_or(1.0) }
 }
 
 fn is_still_image(path: &str) -> bool {

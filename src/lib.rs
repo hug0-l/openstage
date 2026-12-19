@@ -1,5 +1,6 @@
 //! OpenStage core: clean-room reimplementation of the live production engine.
 pub mod actions;
+pub mod audio_analyze;
 pub mod audio_meter;
 pub mod automation;
 pub mod av_sync;

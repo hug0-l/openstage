@@ -199,6 +199,7 @@
           <span id="connection-label">Connecting…</span>
         </div>
         <button class="btn btn-toolbar" id="open-output-settings" type="button" data-cmd="output-settings">Output Settings</button>
+  <button class="btn btn-toolbar" id="open-studio-tools" type="button" title="Program render, stinger render, multistream and audio analysis">Studio Tools</button>
       </div>
     </header>
 
@@ -743,6 +744,91 @@
     </div>
     <div class="dialog-foot">
       <span class="dialog-hint">Recording runs are metadata plus marker files; snapshots are generated PNG files.</span>
+      <button class="btn btn-primary" type="button" data-close-dialog>Close</button>
+    </div>
+  </dialog>
+
+  <!-- ===================== Studio tools dialog (program/stinger/multistream/audio) ===================== -->
+  <dialog class="dialog dialog-wide" id="studio-tools-dialog" aria-labelledby="studio-tools-title">
+    <div class="dialog-head">
+      <div>
+        <p class="kicker">Studio</p>
+        <h2 id="studio-tools-title">Studio Tools</h2>
+      </div>
+      <button class="dialog-close" type="button" data-close-dialog aria-label="Close Studio Tools">A-</button>
+    </div>
+    <div class="recordings-body studio-grid">
+      <section class="studio-section" aria-label="Program compositor">
+        <h3 class="panel-heading">Program compositor (ffmpeg)</h3>
+        <p class="panel-note">One layer per line: path|x|y|width|height. Configured inputs make Start Broadcast and Record render a real MP4 preview.</p>
+        <textarea class="input" id="studio-program-inputs" rows="3" spellcheck="false" placeholder="C:\media\layer1.png|0|0|640|360"></textarea>
+        <div class="prefs-grid prefs-grid-3">
+          <label class="field"><span class="field-label">Out (mp4)</span><input class="input" id="studio-program-out" type="text" spellcheck="false"></label>
+          <label class="field"><span class="field-label">Width</span><input class="input" id="studio-program-width" type="number" value="640" min="16" max="7680"></label>
+          <label class="field"><span class="field-label">Height</span><input class="input" id="studio-program-height" type="number" value="360" min="16" max="4320"></label>
+          <label class="field"><span class="field-label">FPS</span><input class="input" id="studio-program-fps" type="number" value="25" min="1" max="120"></label>
+          <label class="field"><span class="field-label">Duration (s)</span><input class="input" id="studio-program-duration" type="number" value="1" min="0.1" max="3600" step="0.1"></label>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-sm" id="studio-program-configure-btn" type="button">Configure inputs</button>
+          <button class="btn btn-sm btn-primary" id="studio-program-render-btn" type="button">Render program preview</button>
+        </div>
+        <pre class="diag-pre" id="studio-program-result">No program render yet.</pre>
+      </section>
+
+      <section class="studio-section" aria-label="Stinger render">
+        <h3 class="panel-heading">Stinger / transition render</h3>
+        <div class="prefs-grid prefs-grid-3">
+          <label class="field"><span class="field-label">Clip A</span><input class="input" id="studio-stinger-a" type="text" spellcheck="false"></label>
+          <label class="field"><span class="field-label">Clip B</span><input class="input" id="studio-stinger-b" type="text" spellcheck="false"></label>
+          <label class="field"><span class="field-label">Stinger movie (optional)</span><input class="input" id="studio-stinger-movie" type="text" spellcheck="false"></label>
+          <label class="field"><span class="field-label">Out (mp4)</span><input class="input" id="studio-stinger-out" type="text" spellcheck="false"></label>
+          <label class="field"><span class="field-label">Offset (s)</span><input class="input" id="studio-stinger-offset" type="number" value="1" min="0" step="0.1"></label>
+          <label class="field"><span class="field-label">inOffsetTime (s)</span><input class="input" id="studio-stinger-in" type="number" value="0" min="0" step="0.05"></label>
+          <label class="field"><span class="field-label">outOffsetTime (s)</span><input class="input" id="studio-stinger-out-offset" type="number" value="1" min="0" step="0.05"></label>
+          <label class="check-field"><input type="checkbox" id="studio-stinger-use-audio"><span>useAudio (stinger audio track)</span></label>
+        </div>
+        <div class="btn-row"><button class="btn btn-sm btn-primary" id="studio-stinger-render-btn" type="button">Render stinger</button></div>
+        <pre class="diag-pre" id="studio-stinger-result">No stinger render yet.</pre>
+      </section>
+
+      <section class="studio-section" aria-label="Multistream">
+        <h3 class="panel-heading">Multistream destinations</h3>
+        <div class="prefs-grid prefs-grid-3">
+          <label class="field"><span class="field-label">Controller base URL (optional, http only)</span><input class="input" id="studio-ms-base" type="text" spellcheck="false" placeholder="127.0.0.1:9000"></label>
+          <label class="field"><span class="field-label">Session id</span><input class="input" id="studio-ms-session" type="text" spellcheck="false" value="studio-session"></label>
+          <label class="field"><span class="field-label">Region</span><input class="input" id="studio-ms-region" type="text" spellcheck="false" value="default"></label>
+          <label class="field"><span class="field-label">Destination id</span><input class="input" id="studio-ms-dest-id" type="text" spellcheck="false" value="dest-1"></label>
+          <label class="field"><span class="field-label">RTMP URL</span><input class="input" id="studio-ms-dest-url" type="text" spellcheck="false" placeholder="rtmp://studio/live"></label>
+          <label class="field"><span class="field-label">RTMP key</span><input class="input" id="studio-ms-dest-key" type="text" spellcheck="false"></label>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-sm" id="studio-ms-base-btn" type="button">Apply base URL</button>
+          <button class="btn btn-sm" id="studio-ms-create-btn" type="button">Create session</button>
+          <button class="btn btn-sm" id="studio-ms-add-btn" type="button">Add destination</button>
+          <button class="btn btn-sm btn-primary" id="studio-ms-start-btn" type="button">Start</button>
+          <button class="btn btn-sm" id="studio-ms-check-btn" type="button">Check</button>
+          <button class="btn btn-sm" id="studio-ms-stop-btn" type="button">Stop</button>
+          <button class="btn btn-sm btn-danger-ghost" id="studio-ms-delete-btn" type="button">Delete session</button>
+        </div>
+        <pre class="diag-pre" id="studio-ms-state">Multistream idle (offline state machine).</pre>
+      </section>
+
+      <section class="studio-section" aria-label="Audio analysis and meters">
+        <h3 class="panel-heading">Audio analysis, meters &amp; A/V sync</h3>
+        <div class="prefs-grid prefs-grid-3">
+          <label class="field"><span class="field-label">WAV / media file</span><input class="input" id="studio-audio-path" type="text" spellcheck="false"></label>
+          <label class="check-field"><input type="checkbox" id="studio-audio-feed"><span>Feed latency governor</span></label>
+        </div>
+        <div class="btn-row"><button class="btn btn-sm btn-primary" id="studio-audio-analyze-btn" type="button">Analyze audio</button></div>
+        <pre class="diag-pre" id="studio-audio-result">No audio analyzed yet.</pre>
+        <pre class="diag-pre" id="studio-meters">Meters: no samples.</pre>
+        <pre class="diag-pre" id="studio-av-sync">A/V sync: idle.</pre>
+        <pre class="diag-pre" id="studio-transition-bank">Transition bank: --</pre>
+      </section>
+    </div>
+    <div class="dialog-foot">
+      <span class="dialog-hint">All tools call the local OpenStage server; media rendering uses ffmpeg when installed.</span>
       <button class="btn btn-primary" type="button" data-close-dialog>Close</button>
     </div>
   </dialog>

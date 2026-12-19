@@ -1,5 +1,6 @@
 //! OpenStage document model: `.wcst` v4 subset with round-trip preservation and
 //! the layer/preview/live switching state machine (AutoLive / Go semantics).
+use crate::transition_bank::TransitionBank;
 use crate::xml::{self, Node};
 
 pub const DEFAULT_LAYERS: [&str; 5] = ["Title", "Foreground", "Normal", "Background", "Audio"];
@@ -41,6 +42,9 @@ pub struct Document {
     pub visible: [bool; 5],
     pub audio_muted_to_speaker: bool,
     pub title: String,
+    /// Transition bank stored as `.wcst` document members
+    /// `transition_0..2_unique_id` and `transition_selected` (default slot 1).
+    pub transition_bank: TransitionBank,
 }
 
 fn attr<'a>(n: &'a Node, k: &str) -> &'a str { n.attr(k).unwrap_or("") }
@@ -61,6 +65,7 @@ impl Document {
             visible: [true; 5],
             audio_muted_to_speaker: false,
             title: String::new(),
+            transition_bank: TransitionBank::default(),
         }
     }
 
@@ -68,7 +73,15 @@ impl Document {
         let root = xml::parse(src)?;
         if root.name != "document" { return Err("root element is not <document>".into()); }
         let mut d = Document::new();
-        d.root_attrs = root.attrs.clone();
+        d.transition_bank = TransitionBank::from_root_attrs(&root.attrs);
+        // Transition-bank attributes live in `transition_bank` and are merged
+        // back by `to_wcst_string`, so the preserved attribute set excludes them.
+        d.root_attrs = root
+            .attrs
+            .iter()
+            .filter(|(k, _)| !crate::transition_bank::is_document_field(k))
+            .cloned()
+            .collect();
         for ch in &root.children {
             match ch.name.as_str() {
                 "assets" => {
@@ -107,7 +120,14 @@ impl Document {
     }
 
     pub fn to_wcst_string(&self) -> String {
-        let mut root = Node { name: "document".into(), attrs: self.root_attrs.clone(), children: Vec::new(), text: String::new() };
+        // Transition-bank document members are merged into the `<document>`
+        // attributes on write; `root_attrs` itself stays the parsed set.
+        let mut root = Node {
+            name: "document".into(),
+            attrs: self.transition_bank.merge_root_attrs(&self.root_attrs),
+            children: Vec::new(),
+            text: String::new(),
+        };
         let asset_nodes: Vec<Node> = self.assets.iter().map(|a| Node { name: "asset".into(), attrs: a.attrs.clone(), children: Vec::new(), text: String::new() }).collect();
         root.children.push(Node { name: "assets".into(), attrs: Vec::new(), children: asset_nodes, text: String::new() });
         let shot_nodes: Vec<Node> = self.shots.iter().map(|s| s.node.clone()).collect();

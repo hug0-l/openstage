@@ -121,11 +121,31 @@
     recordingsDialog: $('recordings-dialog'), recordingsList: $('recordings-list'), snapshotsList: $('snapshots-list'),
     aboutDialog: $('about-dialog'), aboutServer: $('about-server'),
     aboutSession: $('about-session'), aboutDoc: $('about-doc'), aboutFeed: $('about-feed'),
+    openStudioTools: $('open-studio-tools'), studioDialog: $('studio-tools-dialog'),
+    studioProgramInputs: $('studio-program-inputs'), studioProgramOut: $('studio-program-out'),
+    studioProgramWidth: $('studio-program-width'), studioProgramHeight: $('studio-program-height'),
+    studioProgramFps: $('studio-program-fps'), studioProgramDuration: $('studio-program-duration'),
+    studioProgramConfigureBtn: $('studio-program-configure-btn'), studioProgramRenderBtn: $('studio-program-render-btn'),
+    studioProgramResult: $('studio-program-result'),
+    studioStingerA: $('studio-stinger-a'), studioStingerB: $('studio-stinger-b'),
+    studioStingerMovie: $('studio-stinger-movie'), studioStingerOut: $('studio-stinger-out'),
+    studioStingerOffset: $('studio-stinger-offset'), studioStingerIn: $('studio-stinger-in'),
+    studioStingerOutOffset: $('studio-stinger-out-offset'), studioStingerUseAudio: $('studio-stinger-use-audio'),
+    studioStingerRenderBtn: $('studio-stinger-render-btn'), studioStingerResult: $('studio-stinger-result'),
+    studioMsBase: $('studio-ms-base'), studioMsSession: $('studio-ms-session'), studioMsRegion: $('studio-ms-region'),
+    studioMsDestId: $('studio-ms-dest-id'), studioMsDestUrl: $('studio-ms-dest-url'), studioMsDestKey: $('studio-ms-dest-key'),
+    studioMsBaseBtn: $('studio-ms-base-btn'), studioMsCreateBtn: $('studio-ms-create-btn'), studioMsAddBtn: $('studio-ms-add-btn'),
+    studioMsStartBtn: $('studio-ms-start-btn'), studioMsStopBtn: $('studio-ms-stop-btn'), studioMsCheckBtn: $('studio-ms-check-btn'),
+    studioMsDeleteBtn: $('studio-ms-delete-btn'), studioMsState: $('studio-ms-state'),
+    studioAudioPath: $('studio-audio-path'), studioAudioFeed: $('studio-audio-feed'),
+    studioAudioAnalyzeBtn: $('studio-audio-analyze-btn'), studioAudioResult: $('studio-audio-result'),
+    studioMeters: $('studio-meters'), studioAvSync: $('studio-av-sync'), studioTransitionBank: $('studio-transition-bank'),
     toast: $('toast')
   };
 
   var state = {
     stats: null, latency: null, outputs: null, streaming: null, speedtest: null, settings: null,
+    study: { meters: null, avSync: null, transitionBank: null, multistream: null, program: null },
     online: false, everConnected: false, lastError: null
   };
   var speedDurations = Object.assign({}, DEFAULT_SPEEDS);
@@ -868,6 +888,7 @@
     if (name === 'preferences') return el.prefsDialog;
     if (name === 'about') return el.aboutDialog;
     if (name === 'recordings') return el.recordingsDialog;
+    if (name === 'studio-tools') return el.studioDialog;
     return null;
   }
 
@@ -883,6 +904,8 @@
       renderAbout();
     } else if (name === 'recordings') {
       renderRecordings();
+    } else if (name === 'studio-tools') {
+      renderStudioTools();
     }
     if (typeof dlg.showModal === 'function') {
       if (!dlg.open) dlg.showModal();
@@ -1834,6 +1857,7 @@
     renderGo();
     renderPreferences();
     renderAbout();
+    renderStudioTools();
     renderRaw();
     updateRecordTimer();
     if (el.recordingsDialog && el.recordingsDialog.open) renderRecordings();
@@ -1891,7 +1915,12 @@
         getJson('/api/v1/state/outputs'),
         getJson('/api/v1/state/streaming'),
         getJson('/api/v1/state/speedtest'),
-        getJson('/api/v1/settings')
+        getJson('/api/v1/settings'),
+        getJson('/api/v1/audio/meters'),
+        getJson('/api/v1/av-sync'),
+        getJson('/api/v1/transition-bank'),
+        getJson('/api/v1/multistream'),
+        getJson('/api/v1/program')
       ]);
       state.stats = results[0];
       state.latency = results[1];
@@ -1899,6 +1928,11 @@
       state.streaming = results[3];
       state.speedtest = results[4];
       state.settings = results[5];
+      state.study.meters = results[6];
+      state.study.avSync = results[7];
+      state.study.transitionBank = results[8];
+      state.study.multistream = results[9];
+      state.study.program = results[10];
       if (!state.online && state.everConnected) logEvent('ok', 'State feed reconnected');
       else if (!state.everConnected) logEvent('ok', 'Connected to the local state feed');
       state.online = true;
@@ -2422,6 +2456,177 @@
     updateTransport();
   }
 
+  /* ---------- studio tools: program / stinger render, multistream, audio analysis ---------- */
+
+  async function postJson(path, payload) {
+    try {
+      var res = await fetch(path, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify(payload || {})
+      });
+      var data = null;
+      try { data = await res.json(); } catch (err) { data = null; }
+      if (!res.ok) {
+        var msg = (data && data.error) ? data.error : ('Request failed (HTTP ' + res.status + ')');
+        logEvent('error', path + ' failed: ' + msg);
+        toast(msg, 'error');
+        return null;
+      }
+      logEvent('ok', path + ' ok');
+      return data || {};
+    } catch (err) {
+      var netMsg = 'Network error: ' + (err && err.message ? err.message : String(err));
+      logEvent('error', netMsg);
+      toast(netMsg, 'error');
+      return null;
+    }
+  }
+
+  function parseProgramInputsText(text) {
+    var out = [];
+    var lines = String(text || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      var parts = line.split('|');
+      var path = parts[0].trim();
+      if (!path) continue;
+      var layer = { path: path };
+      if (parts.length > 1 && parts[1].trim() !== '') layer.x = Number(parts[1]) || 0;
+      if (parts.length > 2 && parts[2].trim() !== '') layer.y = Number(parts[2]) || 0;
+      if (parts.length > 3 && parts[3].trim() !== '') layer.width = Math.max(1, Number(parts[3]) || 0);
+      if (parts.length > 4 && parts[4].trim() !== '') layer.height = Math.max(1, Number(parts[4]) || 0);
+      out.push(layer);
+    }
+    return out;
+  }
+
+  function programFormPayload() {
+    var payload = {
+      inputs: parseProgramInputsText(el.studioProgramInputs.value),
+      width: Number(el.studioProgramWidth.value) || 640,
+      height: Number(el.studioProgramHeight.value) || 360,
+      fps: Number(el.studioProgramFps.value) || 25,
+      duration_secs: Number(el.studioProgramDuration.value) || 1
+    };
+    var outPath = el.studioProgramOut.value.trim();
+    if (outPath) payload.out = outPath;
+    return payload;
+  }
+
+  async function onProgramConfigure() {
+    var payload = Object.assign({ action: 'configure-program' }, programFormPayload());
+    var data = await act('output', payload);
+    if (data) {
+      toast('Program inputs configured (' + ((data.program && data.program.inputs) ? data.program.inputs.length : 0) + ' layers)', 'ok');
+      if (el.studioProgramResult) setText(el.studioProgramResult, JSON.stringify(data.program || data, null, 2));
+    }
+    await poll();
+  }
+
+  async function onProgramRender() {
+    var payload = programFormPayload();
+    if (!payload.inputs.length) { toast('Add at least one program layer (path|x|y|width|height).', 'error'); return; }
+    var data = await postJson('/api/v1/program/render', payload);
+    if (data) {
+      if (el.studioProgramResult) setText(el.studioProgramResult, JSON.stringify(data, null, 2));
+      toast('Program preview rendered: ' + baseName(data.out || ''), 'ok');
+      await poll();
+    }
+  }
+
+  async function onStingerRender() {
+    var payload = {
+      clip_a: el.studioStingerA.value.trim(),
+      clip_b: el.studioStingerB.value.trim(),
+      out: el.studioStingerOut.value.trim(),
+      offset_secs: Number(el.studioStingerOffset.value) || 0,
+      inOffsetTime: Number(el.studioStingerIn.value) || 0,
+      outOffsetTime: Number(el.studioStingerOutOffset.value) || 0,
+      useAudio: !!(el.studioStingerUseAudio && el.studioStingerUseAudio.checked)
+    };
+    var movie = el.studioStingerMovie.value.trim();
+    if (movie) payload.stinger_movie = movie;
+    var data = await postJson('/api/v1/stinger/render', payload);
+    if (data) {
+      if (el.studioStingerResult) setText(el.studioStingerResult, JSON.stringify(data, null, 2));
+      var warnText = (data.warnings && data.warnings.length) ? (' Warning: ' + data.warnings.join('; ')) : '';
+      toast('Stinger rendered: ' + baseName(data.out || '') + warnText, data.warnings && data.warnings.length ? 'info' : 'ok');
+      await poll();
+    }
+  }
+
+  async function onMultistreamAction(action) {
+    var payload = { action: action };
+    if (action === 'set_base_url') {
+      payload.base_url = el.studioMsBase.value.trim();
+    } else if (action === 'create_session') {
+      payload.session_id = el.studioMsSession.value.trim();
+      payload.region = el.studioMsRegion.value.trim() || 'default';
+    } else if (action === 'add_destination') {
+      payload.destination_id = el.studioMsDestId.value.trim();
+      payload.rtmp_url = el.studioMsDestUrl.value.trim();
+      payload.rtmp_key = el.studioMsDestKey.value.trim();
+    }
+    var data = await postJson('/api/v1/multistream', payload);
+    if (data) {
+      var extra = data.events ? (' Events: ' + data.events.join(', ')) : (data.response ? (' Response: ' + JSON.stringify(data.response)) : '');
+      toast('Multistream ' + action + ' ok' + extra, 'ok');
+      await poll();
+    }
+  }
+
+  async function onAudioAnalyze() {
+    var path = el.studioAudioPath.value.trim();
+    if (!path) { toast('Enter a WAV or media file path first.', 'error'); return; }
+    var payload = { path: path, feed_av_sync: !!(el.studioAudioFeed && el.studioAudioFeed.checked) };
+    var data = await postJson('/api/v1/audio/analyze', payload);
+    if (data) {
+      var a = data.analysis || {};
+      var meters = Array.isArray(a.meters) ? a.meters.map(function (m) {
+        return 'ch' + m.channel + ': peak ' + Number(m.peak_db || 0).toFixed(2) + ' dB, level ' + Number(m.smoothed || 0).toFixed(3);
+      }) : [];
+      var text = 'Format: ' + (a.format || '?') + ' | ' + (a.sample_rate || 0) + ' Hz, ' + (a.channels || 0) + ' ch, ' + (a.duration_ms || 0) + ' ms, ' + (a.blocks || 0) + ' blocks\n' + meters.join('\n');
+      if (data.avSync && data.avSync.fed) text += '\nA/V sync: ' + data.avSync.result + ' residual ' + (data.avSync.residual_us !== null && data.avSync.residual_us !== undefined ? data.avSync.residual_us + ' us' : '-') + ', queued avg ' + (data.avSync.queued_avg_us || 0) + ' us';
+      if (el.studioAudioResult) setText(el.studioAudioResult, text);
+      toast('Audio analyzed: ' + (a.frames || 0) + ' frames', 'ok');
+      await poll();
+    }
+  }
+
+  function renderStudioTools() {
+    var study = state.study || {};
+    if (el.studioMeters) {
+      var m = study.meters;
+      if (m && Array.isArray(m.channels)) {
+        var lines = m.channels.map(function (c) {
+          return 'ch' + c.channel + '  ' + Number(c.clamped_db || 0).toFixed(2) + ' dB  level ' + Number(c.smoothed || 0).toFixed(3) + '  peak ' + Number(c.peak || 0).toFixed(3);
+        });
+        setText(el.studioMeters, 'Meters (' + m.channelCount + ' channels)\n' + lines.join('\n'));
+      }
+    }
+    if (el.studioAvSync && study.avSync) {
+      var s = study.avSync;
+      setText(el.studioAvSync, 'A/V sync: adjustments ' + s.adjustments + ', applied ' + (s.applied_latency_us || 0) + ' us, extra audio delay ' + (s.extra_audio_delay_us || 0) + ' us, video leads ' + (s.video_leads_us || 0) + ' us, queued avg ' + (s.queued_avg_us || 0) + ' us, warning ' + (s.warning_latched ? 'latched' : 'clear'));
+    }
+    if (el.studioTransitionBank && study.transitionBank) {
+      var b = study.transitionBank;
+      var ids = Array.isArray(b.unique_ids) ? b.unique_ids : [];
+      setText(el.studioTransitionBank, 'Transition bank: selected slot ' + b.selected + ' (' + ids.join(' | ') + ')  duration ' + b.duration_us + ' us  interpolator ' + b.interpolator);
+    }
+    if (el.studioMsState && study.multistream && study.multistream.state) {
+      var ms = study.multistream.state;
+      var dests = Array.isArray(ms.destinationsList) ? ms.destinationsList : [];
+      setText(el.studioMsState, 'Transport: ' + (ms.transport || 'offline') + '  session: ' + (ms.session || 'none') + '  started: ' + (ms.started ? 'yes' : 'no') + '\nDestinations: ' + (dests.length ? dests.map(function (d) { return d.destinationId + ' [' + d.state + ']'; }).join(', ') : 'none') + '\n' + (ms.logs || []).slice(-4).join('\n'));
+    }
+    if (el.studioProgramResult && study.program && study.program.lastRender && el.studioProgramResult.getAttribute('data-manual') !== '1') {
+      var r = study.program.lastRender;
+      setText(el.studioProgramResult, 'Last render: ' + (r.out || '') + ' (' + (r.size_bytes || 0) + ' bytes, ' + (r.layers || 0) + ' layers, trigger: ' + (r.triggeredBy || 'manual') + ')');
+    }
+  }
+
   /* ---------- events ---------- */
 
   el.menubar.addEventListener('click', function (ev) {
@@ -2608,6 +2813,18 @@
   el.recordToggle.addEventListener('click', function () { onRecordToggle(); });
   el.isoToggle.addEventListener('click', function () { onIsoToggle(); });
   el.snapshotBtn.addEventListener('click', function () { onSnapshot(); });
+  if (el.openStudioTools) el.openStudioTools.addEventListener('click', function () { openDialog('studio-tools'); });
+  if (el.studioProgramConfigureBtn) el.studioProgramConfigureBtn.addEventListener('click', function () { onProgramConfigure(); });
+  if (el.studioProgramRenderBtn) el.studioProgramRenderBtn.addEventListener('click', function () { onProgramRender(); });
+  if (el.studioStingerRenderBtn) el.studioStingerRenderBtn.addEventListener('click', function () { onStingerRender(); });
+  if (el.studioMsBaseBtn) el.studioMsBaseBtn.addEventListener('click', function () { onMultistreamAction('set_base_url'); });
+  if (el.studioMsCreateBtn) el.studioMsCreateBtn.addEventListener('click', function () { onMultistreamAction('create_session'); });
+  if (el.studioMsAddBtn) el.studioMsAddBtn.addEventListener('click', function () { onMultistreamAction('add_destination'); });
+  if (el.studioMsStartBtn) el.studioMsStartBtn.addEventListener('click', function () { onMultistreamAction('start'); });
+  if (el.studioMsStopBtn) el.studioMsStopBtn.addEventListener('click', function () { onMultistreamAction('stop'); });
+  if (el.studioMsCheckBtn) el.studioMsCheckBtn.addEventListener('click', function () { onMultistreamAction('check'); });
+  if (el.studioMsDeleteBtn) el.studioMsDeleteBtn.addEventListener('click', function () { onMultistreamAction('delete'); });
+  if (el.studioAudioAnalyzeBtn) el.studioAudioAnalyzeBtn.addEventListener('click', function () { onAudioAnalyze(); });
 
   el.mediaPrev.addEventListener('click', onMediaPrev);
   el.mediaPlay.addEventListener('click', onMediaPlay);
@@ -2661,7 +2878,7 @@
     });
   }
 
-  var dialogs = [el.outputDialog, el.prefsDialog, el.aboutDialog, el.recordingsDialog];
+  var dialogs = [el.outputDialog, el.prefsDialog, el.aboutDialog, el.recordingsDialog, el.studioDialog];
   for (var di = 0; di < dialogs.length; di++) {
     (function (dlg) {
       if (!dlg) return;

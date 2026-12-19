@@ -16,7 +16,7 @@
 //! [`LatencyGovernor`] configured from `settings.fixed_latency_ms`.
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -112,6 +112,16 @@ pub struct ServerState {
     pub transition_bank: crate::transition_bank::TransitionBank,
     /// Multistream destination controller (`/api/v1/multistream`).
     pub multistream: crate::multistream::MultistreamController,
+    /// Program compositor configuration used by output actions.
+    pub program: crate::program::ProgramConfig,
+    /// Last successful program compositor render report.
+    pub last_program_render: Option<Value>,
+    /// Last real audio analysis report (`POST /api/v1/audio/analyze`).
+    pub last_audio_analysis: Option<Value>,
+    /// Counter used to derive deterministic default render output names.
+    pub program_render_count: u32,
+    /// When set, multistream state is persisted to this JSON file.
+    multistream_path: Option<PathBuf>,
     /// When set, settings updates are persisted to this JSON file.
     settings_path: Option<PathBuf>,
     started: Instant,
@@ -124,6 +134,16 @@ impl ServerState {
 
     /// Build state that also persists settings updates to `settings_path`.
     pub fn with_settings_path(settings: &Settings, config: ServerConfig, settings_path: Option<PathBuf>) -> Self {
+        let multistream_path = std::env::var_os("OPENSTAGE_MULTISTREAM_PATH")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| settings_path.as_ref().map(|p| p.with_file_name("multistream.json")));
+        let multistream = multistream_path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .map(|v| crate::multistream::MultistreamController::from_persist_json(&v))
+            .unwrap_or_else(|| crate::multistream::MultistreamController::new(Default::default()));
         let mut state = Self {
             app: default_app(),
             governor: LatencyGovernor::new(settings.fixed_latency_ms),
@@ -140,13 +160,34 @@ impl ServerState {
             meters: vec![crate::audio_meter::AudioMeter::default()],
             av_sync: crate::av_sync::LatencyGovernorState::new(),
             transition_bank: crate::transition_bank::TransitionBank::default(),
-            multistream: crate::multistream::MultistreamController::new(Default::default()),
+            multistream,
+            program: crate::program::ProgramConfig::default(),
+            last_program_render: None,
+            last_audio_analysis: None,
+            program_render_count: 0,
+            multistream_path,
             settings_path,
             started: Instant::now(),
         };
+        if let Some(doc) = state.app.documents.first_mut() {
+            doc.transition_bank = state.transition_bank.clone();
+        }
         let footprint = state.state_footprint_bytes();
         state.metrics.push_initial(footprint);
         state
+    }
+
+    fn persist_multistream(&self) {
+        let Some(path) = &self.multistream_path else { return };
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        if let Ok(mut text) = serde_json::to_string_pretty(&self.multistream.to_persist_json()) {
+            text.push('\n');
+            let _ = std::fs::write(path, text);
+        }
     }
 
     /// Microseconds since this state was created (server clock).
@@ -418,6 +459,18 @@ impl ServerState {
                 }),
             );
         }
+        if clean == "/api/v1/program" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (200, self.program_json());
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
+        if clean == "/api/v1/audio/analysis" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (200, json!({ "analysis": self.last_audio_analysis }));
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
         let ns = self.started.elapsed().as_nanos();
         let qpc = ns.min(u64::MAX as u128) as u64;
         // The live governor target always mirrors the current settings.
@@ -436,6 +489,302 @@ impl ServerState {
         )
     }
 
+    /// `GET /api/v1/program` — configured compositor inputs plus the last render.
+    pub fn program_json(&self) -> Value {
+        json!({
+            "config": self.program.to_json(),
+            "lastRender": self.last_program_render,
+            "renderCount": self.program_render_count,
+        })
+    }
+
+    /// Route an `/api/v1/actions/*` body through `actions::route_session`
+    /// while keeping the document's transition bank and live settings in sync.
+    fn route_actions(&mut self, clean: &str, body: &[u8]) -> (u16, Value) {
+        let action = clean
+            .strip_prefix(actions::ACTIONS_PREFIX)
+            .unwrap_or("")
+            .trim_matches('/')
+            .to_string();
+        if action != "open" {
+            if let Some(doc) = self.app.documents.first_mut() {
+                doc.transition_bank = self.transition_bank.clone();
+            }
+        }
+        let now_ms = self.now_ms();
+        let result = {
+            let mut session = actions::Session {
+                app: &mut self.app,
+                settings: &mut self.settings,
+                playlists: &mut self.playlists,
+                doc_path: &mut self.doc_path,
+                persist_settings: self.settings_path.as_deref(),
+                now_ms,
+            };
+            actions::route_session(&mut session, clean, body)
+        };
+        if action == "open" && result.0 == 200 {
+            if let Some(doc) = self.app.documents.first() {
+                self.transition_bank = doc.transition_bank.clone();
+            }
+        }
+        self.sync_live_settings();
+        result
+    }
+
+    /// Derive the mp4 output path for a program render triggered by an output
+    /// action when no explicit `out`/`program_out` was configured.
+    fn derive_program_out(&self, action: &str, explicit: Option<&str>) -> String {
+        if let Some(p) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return p.to_string();
+        }
+        if action == "start-broadcast" {
+            let dir = std::env::temp_dir().join("openstage_program_renders");
+            return dir
+                .join(format!("broadcast_{:03}.program.mp4", self.program_render_count + 1))
+                .to_string_lossy()
+                .into_owned();
+        }
+        // toggle-record: prefer the configured recording path.
+        if let Some(rec) = self.app.outputs.recording_path.clone() {
+            let trimmed = rec.trim();
+            if !trimmed.is_empty() {
+                let p = Path::new(trimmed);
+                let has_ext = p.extension().and_then(|e| e.to_str()).map(|e| !e.is_empty()).unwrap_or(false);
+                if has_ext {
+                    if trimmed.to_ascii_lowercase().ends_with(".mp4") {
+                        return trimmed.to_string();
+                    }
+                    return p
+                        .with_extension("program.mp4")
+                        .to_string_lossy()
+                        .into_owned();
+                }
+                return p
+                    .join(format!("recording_{:03}.program.mp4", self.app.outputs.recordings.len() + 1))
+                    .to_string_lossy()
+                    .into_owned();
+            }
+        }
+        let dir = std::env::temp_dir().join("openstage_program_renders");
+        dir.join(format!("record_{:03}.program.mp4", self.app.outputs.recordings.len() + 1))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Handle `POST /api/v1/actions/output`: `configure-program` stores the
+    /// compositor configuration; `start-broadcast` / `toggle-record` (when
+    /// starting) invoke the ffmpeg program compositor when inputs are
+    /// configured, attach the `programRender` report, then delegate the output
+    /// state change to the existing action handler.
+    fn post_output_action(&mut self, body: &[u8]) -> (u16, Value) {
+        let parsed: Value = match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(_) => return self.route_actions("/api/v1/actions/output", body),
+        };
+        let Some(obj) = parsed.as_object() else {
+            return self.route_actions("/api/v1/actions/output", body);
+        };
+        let action = obj.get("action").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        if action == "configure-program" {
+            if let Err(e) = self.program.apply_json(obj) {
+                return (400, json!({ "error": e }));
+            }
+            return (200, json!({ "ok": true, "action": "configure-program", "program": self.program.to_json() }));
+        }
+        let is_start = action == "start-broadcast"
+            || (action == "toggle-record" && !self.app.outputs.record_to_disk);
+        if !is_start {
+            return self.route_actions("/api/v1/actions/output", body);
+        }
+        // Per-request overrides merged over the stored configuration.
+        let mut effective = self.program.clone();
+        if let Err(e) = effective.apply_json(obj) {
+            return (400, json!({ "error": e }));
+        }
+        if effective.inputs.is_empty() {
+            return self.route_actions("/api/v1/actions/output", body);
+        }
+        let out = self.derive_program_out(action, effective.out.as_deref());
+        let report = match crate::program::render_composite(
+            effective.width(),
+            effective.height(),
+            effective.duration_secs(),
+            effective.fps(),
+            &effective.inputs,
+            Path::new(&out),
+        ) {
+            Ok(mut r) => {
+                if let Some(m) = r.as_object_mut() {
+                    m.insert("triggeredBy".into(), json!(action));
+                    m.insert("status".into(), json!("rendered"));
+                }
+                r
+            }
+            Err(e) => {
+                return (
+                    400,
+                    json!({ "error": format!("program render failed: {e}"), "programRender": { "ok": false, "error": e } }),
+                );
+            }
+        };
+        self.program_render_count = self.program_render_count.saturating_add(1);
+        self.last_program_render = Some(report.clone());
+        let (status, mut value) = self.route_actions("/api/v1/actions/output", body);
+        if status == 200 {
+            if let Some(m) = value.as_object_mut() {
+                m.insert("programRender".into(), report);
+            }
+        }
+        (status, value)
+    }
+
+    /// `POST /api/v1/audio/analyze` (alias `/api/v1/actions/audio-analyze`):
+    /// analyze a real WAV (pure Rust) or ffmpeg-decodable media file, feed the
+    /// per-channel [`AudioMeter`] ballistics and update the latency governor
+    /// with the real queue samples/residual.
+    fn post_audio_analyze(&mut self, body: &[u8]) -> (u16, Value) {
+        let v: Value = if body.iter().all(|b| b.is_ascii_whitespace()) {
+            json!({})
+        } else {
+            match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+            }
+        };
+        let Some(o) = v.as_object() else {
+            return (400, json!({ "error": "body must be a JSON object" }));
+        };
+        let Some(path) = o.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return (400, json!({ "error": "'path' must be a non-empty string" }));
+        };
+        let block_ms = o.get("block_ms").and_then(Value::as_f64).unwrap_or(crate::audio_analyze::DEFAULT_BLOCK_MS);
+        let min_db = o.get("min_db").and_then(Value::as_f64).unwrap_or(crate::audio_meter::DEFAULT_MIN_DB);
+        let max_db = o.get("max_db").and_then(Value::as_f64).unwrap_or(crate::audio_meter::DEFAULT_MAX_DB);
+        let start_ns = match o.get("start_ns").and_then(Value::as_i64) {
+            Some(ns) => ns,
+            None => self.started.elapsed().as_nanos().min(i64::MAX as u128) as i64,
+        };
+        let channels = o.get("channels").and_then(Value::as_u64).map(|c| c as u32);
+        let sample_rate = o.get("sample_rate").and_then(Value::as_u64).map(|c| c as u32);
+        let include_timeline = o.get("include_timeline").and_then(Value::as_bool).unwrap_or(false);
+        let analysis = match crate::audio_analyze::analyze_file(
+            Path::new(path),
+            start_ns,
+            block_ms,
+            min_db,
+            max_db,
+            channels,
+            sample_rate,
+        ) {
+            Ok(a) => a,
+            Err(e) => return (400, json!({ "error": e })),
+        };
+
+        // Replace the ring of meter ballistics with the analyzed channels.
+        self.meters = analysis.per_channel.iter().map(|c| c.meter.clone()).collect();
+        let mut report = analysis.to_json(include_timeline);
+        if let Some(m) = report.as_object_mut() {
+            m.insert("ok".into(), Value::Bool(true));
+            m.insert("path".into(), json!(path));
+        }
+
+        // Feed the latency governor with the real queue samples/residual.
+        let feed = o.get("feed_av_sync").and_then(Value::as_bool).unwrap_or(true);
+        let mut av_result = Value::Null;
+        if feed {
+            let g = &mut self.av_sync;
+            let primary = o
+                .get("node")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| g.primary_node.clone())
+                .unwrap_or_else(|| "main".to_string());
+            g.primary_node = Some(primary.clone());
+            g.nodes.entry(primary).or_insert(0);
+            g.audio_running = true;
+            g.queue = crate::av_sync::QueueWindow::new(
+                o.get("queue_window_ns").and_then(Value::as_i64).unwrap_or(500_000_000),
+            );
+            for b in 1..analysis.blocks {
+                let ts = analysis.start_ns.saturating_add(
+                    (b as i128 * analysis.block_frames as i128 * 1_000_000_000i128
+                        / analysis.sample_rate as i128) as i64,
+                );
+                if let Some(sample) = analysis.queue_samples_us.get(b - 1) {
+                    g.queue.push(ts, *sample);
+                }
+            }
+            let queued_avg_us = g.queue.queued_avg_us();
+            let queue_sample_count = g.queue.len();
+            // Latency configuration (defaults mirror the fixed-latency target).
+            let max_latency_s = o.get("maximum_latency_seconds").and_then(Value::as_f64).unwrap_or(1.0);
+            let fixed_latency_s = match o.get("fixed_latency_seconds").and_then(Value::as_f64) {
+                Some(s) => s,
+                None => {
+                    let ms = o.get("fixed_latency_ms").and_then(Value::as_f64).unwrap_or(self.settings.fixed_latency_ms);
+                    ms / 1000.0
+                }
+            };
+            let use_fixed = o.get("use_fixed").and_then(Value::as_bool).unwrap_or(true);
+            let global = o.get("global_latency_us").and_then(Value::as_i64).unwrap_or(0);
+            let cfg = crate::av_sync::apply_latency_config(max_latency_s, fixed_latency_s, use_fixed, global);
+            g.max_latency_us = cfg.max_latency_us;
+            g.applied_latency_us = cfg.applied_latency_us;
+            g.max_delay_us = o
+                .get("max_delay_us")
+                .or_else(|| o.get("video_delay_us"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if let Some(video_ms) = o.get("video_timestamp_ms").and_then(Value::as_i64) {
+                // Real comparison: video timestamp vs measured audio duration.
+                g.set_sync_averages(video_ms, 1, analysis.duration_secs.mul_add(1000.0, 0.0) as i64, 1);
+            }
+            let frame_t = analysis.end_ns;
+            let frame_count = analysis.frames as i64;
+            let outcome = if o.contains_key("video_timestamp_ms") {
+                g.check_and_adjust(frame_t, frame_count)
+            } else {
+                // Audio-only analysis: no video timestamp delta, so keep the
+                // queue/residual accounting path with delta 0.
+                g.check_and_adjust_delta(0, frame_t, frame_count)
+            };
+            let residual_us = match &outcome {
+                crate::av_sync::AdjustOutcome::Adjusted { total_us }
+                | crate::av_sync::AdjustOutcome::WithinTolerance { total_us } => Some(*total_us),
+                _ => None,
+            };
+            let (result_name, total_us) = match &outcome {
+                crate::av_sync::AdjustOutcome::NoAverages => ("no_averages", None),
+                crate::av_sync::AdjustOutcome::Adjusted { total_us } => ("adjusted", Some(*total_us)),
+                crate::av_sync::AdjustOutcome::WithinTolerance { total_us } => ("within_tolerance", Some(*total_us)),
+                crate::av_sync::AdjustOutcome::AudioNotRunning => ("audio_not_running", None),
+            };
+            av_result = json!({
+                "fed": true,
+                "result": result_name,
+                "total_us": total_us,
+                "residual_us": residual_us,
+                "queued_avg_us": queued_avg_us,
+                "queue_sample_count": queue_sample_count,
+                "queue_window_blocks": analysis.blocks.saturating_sub(1),
+                "applied_latency_us": g.applied_latency_us,
+                "max_delay_us": g.max_delay_us,
+                "extra_audio_delay_us": g.extra_audio_delay_us,
+                "video_leads_us": g.video_leads_us,
+                "adjustments": g.adjustments,
+                "delta_us": g.delta_us(),
+                "events": g.events,
+                "state": self.av_sync_json(),
+            });
+        }
+        if let Some(m) = report.as_object_mut() {
+            m.insert("avSync".into(), av_result.clone());
+        }
+        self.last_audio_analysis = Some(report.clone());
+        (200, json!({ "ok": true, "analysis": report, "avSync": av_result, "meters": self.meters_json() }))
+    }
+
     fn post_multistream(&mut self, body: &[u8]) -> (u16, Value) {
         let v: Value = if body.iter().all(|b| b.is_ascii_whitespace()) {
             json!({})
@@ -449,14 +798,22 @@ impl ServerState {
             return (400, json!({ "error": "body must be a JSON object" }));
         };
         let action = o.get("action").and_then(Value::as_str).unwrap_or("");
+        // Optional remote transport: when a base URL is configured, create /
+        // add_destination / start / stop / delete are performed over HTTP and
+        // any failure leaves the local state machine unchanged.
+        let remote = self.multistream.base_url.is_some();
         let result = match action {
+            "set_base_url" => {
+                let raw = o.get("base_url").or_else(|| o.get("url")).and_then(Value::as_str);
+                self.multistream.set_base_url(raw).map(|_| json!({}))
+            }
             "create_session" => {
                 let Some(session) = o.get("session_id").and_then(Value::as_str) else {
                     return (400, json!({ "error": "session_id is required" }));
                 };
                 let region = o.get("region").and_then(Value::as_str).unwrap_or("default");
                 let url = o.get("url").and_then(Value::as_str).unwrap_or("");
-                self.multistream.create_session(session, region, url).map(|_| json!({}))
+                self.multistream.remote_create_session(session, region, url)
             }
             "add_destination" => {
                 let Some(id) = o.get("destination_id").and_then(Value::as_str) else {
@@ -464,9 +821,10 @@ impl ServerState {
                 };
                 let url = o.get("rtmp_url").and_then(Value::as_str).unwrap_or("");
                 let key = o.get("rtmp_key").and_then(Value::as_str).unwrap_or("");
-                self.multistream.add_destination(id, url, key).map(|_| json!({}))
+                self.multistream.remote_add_destination(id, url, key)
             }
-            "start" => self.multistream.start().map(|_| json!({})),
+            "start" => self.multistream.remote_start(),
+            "stop" => self.multistream.remote_stop(),
             "check" => Ok(json!({ "events": self.multistream.check_destinations() })),
             "fail" => {
                 let Some(id) = o.get("destination_id").and_then(Value::as_str) else {
@@ -476,10 +834,7 @@ impl ServerState {
                 self.multistream.destination_failed(id, error);
                 Ok(json!({}))
             }
-            "delete" => {
-                self.multistream.delete_session();
-                Ok(json!({}))
-            }
+            "delete" => self.multistream.remote_delete_session(),
             "set_limits" => {
                 let l = &mut self.multistream.limits;
                 if let Some(n) = o.get("max_active_sessions").and_then(Value::as_u64) { l.max_active_sessions = n as u32; }
@@ -491,6 +846,9 @@ impl ServerState {
             }
             other => Err(format!("unknown multistream action '{other}'")),
         };
+        if result.is_ok() && action != "check" && action != "fail" {
+            self.persist_multistream();
+        }
         match result {
             Ok(extra) => {
                 let mut out = json!({ "ok": true, "state": self.multistream.to_json() });
@@ -501,7 +859,10 @@ impl ServerState {
                 }
                 (200, out)
             }
-            Err(e) => (400, json!({ "error": e })),
+            Err(e) => {
+                let status = if remote && e.starts_with("multistream transport:") { 502 } else { 400 };
+                (status, json!({ "error": e, "state": self.multistream.to_json() }))
+            }
         }
     }
 
@@ -740,6 +1101,9 @@ impl ServerState {
             }
             self.transition_bank.selected = slot as u8;
         }
+        if let Some(doc) = self.app.documents.first_mut() {
+            doc.transition_bank = self.transition_bank.clone();
+        }
         (200, json!({ "ok": true, "bank": self.transition_bank_json() }))
     }
 
@@ -753,6 +1117,9 @@ impl ServerState {
     /// Returns `(status, json_body)`. Non-action paths return `404`.
     pub fn handle_post(&mut self, path: &str, body: &[u8]) -> (u16, Value) {
         let clean = path.split('?').next().unwrap_or(path);
+        if clean == "/api/v1/audio/analyze" || clean == "/api/v1/actions/audio-analyze" {
+            return self.post_audio_analyze(body);
+        }
         if clean == "/api/v1/audio/meters" {
             return self.post_audio_meters(body);
         }
@@ -833,15 +1200,50 @@ impl ServerState {
             let offset = o.get("offset_secs").and_then(Value::as_f64).unwrap_or(1.0);
             let duration = o.get("duration_secs").and_then(Value::as_f64).unwrap_or(1.0);
             let stinger = get_path("stinger_movie");
-            let use_audio = o.get("use_audio").and_then(Value::as_bool).unwrap_or(false);
-            return match crate::stinger::render_transition(
-                std::path::Path::new(a),
-                std::path::Path::new(b),
-                std::path::Path::new(out),
+            let use_audio = o
+                .get("useAudio")
+                .or_else(|| o.get("use_audio"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let num = |keys: &[&str]| -> Option<f64> {
+                keys.iter().find_map(|k| o.get(*k).and_then(Value::as_f64))
+            };
+            let in_offset = num(&["inOffsetTime", "in_offset_secs", "in_offset_time"]);
+            let out_offset = num(&["outOffsetTime", "out_offset_secs", "out_offset_time"]);
+            let stinger_path = stinger.map(Path::new);
+            if let Some(st) = stinger_path {
+                if !st.is_file() {
+                    return (400, json!({ "error": format!("stinger_movie not found: {}", st.display()) }));
+                }
+            }
+            // Determine the movie duration when a stinger is supplied: explicit
+            // override, or ffprobe on a real movie; still images have none.
+            let movie_duration = match num(&["stinger_movie_duration_secs", "movie_duration_secs"]) {
+                Some(d) => Some(d),
+                None => stinger_path.and_then(|p| {
+                    let lower = p.to_string_lossy().to_ascii_lowercase();
+                    let still = [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"].iter().any(|e| lower.ends_with(e));
+                    if still { None } else { crate::stinger::probe_duration_secs(p) }
+                }),
+            };
+            let timing = match crate::stinger::StingerTiming::resolve(
+                in_offset,
+                out_offset,
+                use_audio,
+                movie_duration,
+                Some(duration),
+            ) {
+                Ok(t) => t,
+                Err(e) => return (400, json!({ "error": e })),
+            };
+            return match crate::stinger::render_transition_with_timing(
+                Path::new(a),
+                Path::new(b),
+                Path::new(out),
                 offset,
                 duration,
-                stinger.map(std::path::Path::new),
-                use_audio,
+                stinger_path,
+                timing,
             ) {
                 Ok(report) => (200, report),
                 Err(e) => (400, json!({ "error": e })),
@@ -884,20 +1286,10 @@ impl ServerState {
                 }),
             );
         }
-        let now_ms = self.now_ms();
-        let result = {
-            let mut session = actions::Session {
-                app: &mut self.app,
-                settings: &mut self.settings,
-                playlists: &mut self.playlists,
-                doc_path: &mut self.doc_path,
-                persist_settings: self.settings_path.as_deref(),
-                now_ms,
-            };
-            actions::route_session(&mut session, clean, body)
-        };
-        self.sync_live_settings();
-        result
+        if clean == "/api/v1/actions/output" {
+            return self.post_output_action(body);
+        }
+        self.route_actions(clean, body)
     }
 
     /// Full request dispatch used by the TCP server: embedded GUI assets on
@@ -1058,6 +1450,7 @@ impl ServerState {
                 let study_route = matches!(
                     clean,
                     "/api/v1/audio/meters"
+                        | "/api/v1/audio/analyze"
                         | "/api/v1/av-sync"
                         | "/api/v1/transition-bank"
                         | "/api/v1/pm/rpc"

@@ -55,6 +55,16 @@ application.
 - [x] stats sampling (`src/stats.rs`): per-request metric ring buffer (request-workload CPU
   proxy %, state-footprint memory gauge GB); legend and `args` curve endpoints with args
   defaults/validation
+- [x] real audio analysis wired to meter ballistics + latency governor (`POST /api/v1/audio/analyze`:
+  pure-Rust WAV parser, optional ffmpeg decode to PCM, real timestamped meter updates and
+  queue/residual governor commits; `GET /api/v1/audio/analysis`)
+- [x] stinger timing semantics (`inOffsetTime`/`outOffsetTime`/`useAudio`, A/B swap window in
+  ffmpeg renders, >5 s movie warning) and transition bank persisted in `.wcst` document fields
+- [x] program compositor wired to output actions (`configure-program`, renders on
+  `start-broadcast`/`toggle-record` with configured inputs; `GET /api/v1/program`) and Web GUI
+  Studio Tools dialog (program/stinger render, multistream, audio analysis/meters)
+- [x] multistream optional std HTTP transport (`set_base_url`; offline state machine unchanged) and
+  `multistream.json` persistence
 - [ ] task-worker sources (process + shared-memory queues), audio latency governor closed loop
 - [x] outputs / recording state model (`src/outputs.rs`: independent broadcast, record-to-disk,
   archive, ISO, real PNG snapshot files + recording history with explicit ms timestamps,

@@ -75,10 +75,48 @@ impl TransitionBank {
                 bank.unique_ids[i] = id.to_string();
             }
         }
-        if let Some(sel) = m.get("transition_selected").and_then(Value::as_u64) {
+        if let Some(sel) = m.get("transition_selected").and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        }) {
             bank.selected = sel.min(2) as u8;
         }
         bank
+    }
+
+    /// Merge the bank fields into a `.wcst` `<document>` attribute list:
+    /// `transition_0..2_unique_id` are always written (default `"-- SMOOTH --"`);
+    /// `transition_selected` is omitted when it equals the default slot `1`.
+    /// Any previous bank attributes are replaced so the result round-trips.
+    pub fn merge_root_attrs(&self, attrs: &[(String, String)]) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = attrs
+            .iter()
+            .filter(|(k, _)| !is_document_field(k))
+            .cloned()
+            .collect();
+        for (k, v) in self.to_document_fields() {
+            let text = match v {
+                Value::String(s) => s,
+                other => other.to_string(),
+            };
+            out.push((k, text));
+        }
+        out
+    }
+
+    /// Build a bank from `.wcst` root attributes (string values accepted).
+    pub fn from_root_attrs(attrs: &[(String, String)]) -> Self {
+        let mut map = serde_json::Map::new();
+        for (k, v) in attrs {
+            if k.starts_with("transition_") {
+                let value = match v.trim().parse::<u64>() {
+                    Ok(n) if k == "transition_selected" => json!(n),
+                    _ => json!(v),
+                };
+                map.insert(k.clone(), value);
+            }
+        }
+        Self::from_document_fields(&map)
     }
 }
 
@@ -129,13 +167,17 @@ pub fn ab_transition_key(direction_b: bool) -> &'static str {
     }
 }
 
+/// `true` for the `.wcst` `<document>` attribute names owned by the transition
+/// bank (`transition_selected`, `transition_0/1/2_unique_id`). Those attributes
+/// are stored on [`TransitionBank`] and merged back on write.
+pub fn is_document_field(key: &str) -> bool {
+    key == "transition_selected"
+        || matches!(key, "transition_0_unique_id" | "transition_1_unique_id" | "transition_2_unique_id")
+}
+
 /// Stinger movie longer than 5 s triggers only a warning, not a hard reject.
 pub fn stinger_length_warning(duration_secs: f64) -> Option<&'static str> {
-    if duration_secs > STINGER_LONG_WARNING_SECS {
-        Some("may not be suitable")
-    } else {
-        None
-    }
+    crate::stinger::stinger_length_warning(duration_secs)
 }
 
 #[cfg(test)]
@@ -177,6 +219,32 @@ mod tests {
         let speeds: Vec<(&str, u32)> = TRANSITION_SPEED_US.to_vec();
         assert_eq!(speeds[0], ("slowest", 4_000_000));
         assert_eq!(speeds[4], ("fastest", 166_666));
+    }
+
+    #[test]
+    fn root_attrs_roundtrip_and_selected_string_parsing() {
+        let mut bank = TransitionBank::default();
+        bank.unique_ids[1] = CUT_ID.to_string();
+        bank.unique_ids[2] = "custom_stinger".to_string();
+        assert_eq!(bank.selected, 1);
+        let merged = bank.merge_root_attrs(&[("version".into(), "4".into()), ("transition_9_unique_id".into(), "keep".into())]);
+        assert_eq!(merged.iter().filter(|(k, _)| k == "transition_0_unique_id").count(), 1);
+        assert!(!merged.iter().any(|(k, _)| k == "transition_selected"));
+        let restored = TransitionBank::from_root_attrs(&merged);
+        assert_eq!(restored, bank);
+        assert!(merged.iter().any(|(k, v)| k == "transition_9_unique_id" && v == "keep"));
+        let with_sel: Vec<(String, String)> = merged
+            .iter()
+            .cloned()
+            .chain(std::iter::once(("transition_selected".into(), "2".into())))
+            .collect();
+        let restored = TransitionBank::from_root_attrs(&with_sel);
+        assert_eq!(restored.selected, 2);
+        assert_eq!(restored.selected_id(), "custom_stinger");
+        // Re-merging replaces the previous selected value.
+        let remerged = restored.merge_root_attrs(&with_sel);
+        assert_eq!(remerged.iter().filter(|(k, _)| k == "transition_selected").count(), 1);
+        assert!(remerged.iter().any(|(k, v)| k == "transition_selected" && v == "2"));
     }
 
     #[test]
