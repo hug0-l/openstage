@@ -71,6 +71,17 @@ application.
   single-active multistream destination, JSON export; WC-M-23/WC-M-24)
 - [ ] output pipeline (encoders, destinations, presets wiring)
 
+## Hardware acceleration
+
+`GET /api/v1/hwaccel[?probe=1]` reports listed/probed encoders and the current resource policy.
+`POST /api/v1/program/render` and `POST /api/v1/stinger/render` accept optional `codec`
+(`h264`/`hevc`/`av1`), `prefer` (`auto`/`nvidia`/`amd`/`intel`/`microsoft`/`vaapi`/`cpu`),
+`force_gpu`, `threads`, `filter_threads`, `bitrate` and `low_priority`. With `force_gpu: true`
+the render fails if no usable hardware encoder matches; otherwise hardware failures fall back to
+the CPU encoder. Concurrent renders are bounded by a global semaphore (`OC_HWACCEL_MAX_JOBS`,
+default 1), thread defaults come from `OC_ENCODE_THREADS` / `OC_FILTER_THREADS`, and ffmpeg runs
+at Windows below-normal priority unless `OC_ENCODE_LOW_PRIORITY=0`.
+
 ## License
 OpenStage source code is licensed under the Apache License 2.0 (see `LICENSE`). This is the
 project's open-source license; the application itself has no product licensing or activation
