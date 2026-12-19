@@ -43,7 +43,7 @@ running (no static evidence possible) are marked **Lab-only** and excluded from 
 | LC-01 | Live Source / Live Capture / Vantage REST schemas | Decided | OpenCapture publishes its own OpenAPI 3.1 contract (`/help/index.html` lists it) with the documented port defaults (15000, 17000, 19000, Action port). A Vantage interop adapter is separate/optional. |
 | LC-02 | internals of MSI payloads inside the Burn attached container | Closed for scope | Manifest-level inventory is sufficient for parity (names/sizes/roles in §7d). OpenCapture ships its own MSI/Burn bundle; no payload unpacking needed. |
 | LC-03 | SNMP transport config | Decided | v2c community + v3 USM, traps configurable in settings; MIB objects/OIDs exactly as `capture-snmp-mib-objects.tsv`. |
-| LC-04 | source-field enums (timecode source), SRT tuning defaults | Decided | Defaults documented in OpenCapture config reference (e.g. SRT latency 120 ms, buffer 131072 B, flow control 8192 packets); own enum list based on documented names (Source/Computer Clock/Free Run). |
+| LC-04 | source-field enums (timecode source), SRT tuning defaults | Decided (corrected 2026-12-18) | Docs print SRT Buffer default **120 MB** (120,000,000 B), 1472-byte packet rule, flow-control example 81920 packets; latency/AES-key-length defaults not printed. OpenCapture defaults: buffer 120,000,000 B, flow_control 81,920 packets, latency 120 ms (own). Timecode enums per source (SDI: Source/Computer Clock/None/Analog LTC/RS422; TS/RTMP/SRT/NDI: Source/Computer Clock/None; ST2110: Source/Computer Timecode/None). |
 | LC-05 | per-container encoder matrices | Decided | v1 matrix documented per output container (ProRes/MXF/MP4/TS/FFV1/HLS/DASH/Mimir); number values are OpenCapture defaults. |
 | LC-06 | Capture action panel full control set, Cue Mode, Restrict-Input | Decided | Implement fields from `capture-doc-fields.tsv`; Cue Mode default Disabled; Restrict-Input per documented behaviour. |
 | LC-07 | CalDAV creds, Web Service trigger schema, DAI full schema | Decided | CalDAV: URL+credentials+calendar; Web Service: OpenAPI endpoint; DAI rules XML per documented example + segmentation fields. |
@@ -56,3 +56,56 @@ running (no static evidence possible) are marked **Lab-only** and excluded from 
 | Naming | OpenSight (Switch-class media player/inspector/converter), OpenStage (Wirecast-class live production/streaming), OpenCapture (Lightspeed Live Capture-class capture suite). |
 | Licence | Code Apache-2.0; specs CC-BY-4.0; own brand/trademarks; no Telestream assets or marks. |
 | Codec policy | Open containers/codecs native; patent-encumbered codecs via optional runtime FFmpeg/GStreamer bridge; README carries patent caveat. |
+
+## Bundled suite addendum (40/50)
+
+Scope (2026-12-18): Live Source 3.3.0.813 (`40-*`, `LS-*`) and Live Stream 3.1.7.17 (`50-*`,
+`LV-*`) are reimplemented inside the single bundled suite **OpenCapture** (together with Lightspeed
+Live Capture, `30-*`), not as separate deliverables. Bundle decision: one repository, one
+installer/bundle, one shared persistence service, one shared codec/media policy.
+
+| ID | Topic | Status | Closure / decision |
+|---|---|---|---|
+| LS-Q-01 | `SourceService` / `LiveSource` web app REST/HTTP endpoints, ports, auth | Open `[U]` | No decision yet; candidate alignment with LC-01 (OpenCapture-published OpenAPI contract). Needs REA/runtime pass. |
+| LS-Q-02 | etcd keyspace, prefixes, object schema | Open `[U]` | LS-PERSIST-01 already requires an own schema; parity not required. Final schema documented by OpenCapture. |
+| LS-Q-03 | `SourceService.exe.config` full schema (logging, ports, etcd endpoints, accounts) | Open `[U]` | Not examined beyond name/size in the MSI File table. |
+| LS-Q-04 | Media source model and field lists (SDI / TS / RTMP / SRT / NDI / ST 2110) | Open `[U]` | Only the service description “Provides media sources for Telestream Live Services.” is known. |
+| LS-Q-05 | SNMP objects for Live Source (shared Live MIB?) | Open `[U]` | `Telestream-Live-Mib.mib` ships in Live Stream; Live Source usage unverified. |
+| LS-Q-06 | Roles of `SourcePathCleaner.exe` (4,608 B) and `SystemRestarter.exe` (5,120 B) in the Burn bundle | Open `[U]` | Listed in `livesource-bundle-payloads.tsv`; behaviour unknown. |
+| LS-Q-07 | `wwwroot` page inventory and localization | Open `[U]` | Recorded as directory layout only (`40-*` §3). |
+| LS-Q-08 | Shared persistence contract between Live Source and Live Stream | Open `[U]` | Both install `Persistence.dll`/`PersistenceEtcd.dll` with property `PersistenceServiceName` = “Telestream Live Persistence Service”. |
+| LV-Q-01 | REST/HTTP/gRPC endpoints, ports, protobuf services and messages | Open `[U]` | No `.proto` recovered; LV-IPC-01 requires our own published contract. |
+| LV-Q-02 | `LiveService.exe.config` full schema | Open `[U]` | Not examined. |
+| LV-Q-03 | etcd keyspace and persistence schema | Open `[U]` | Same open item as LS-Q-02 / LS-Q-08. |
+| LV-Q-04 | Channel/program/encode worker job model and CLI arguments | Open `[U]` | Worker config files listed in `50-*` §2 only. |
+| LV-Q-05 | Output/destination model (S3 push/deploy, streaming protocols, MIME types) | Open `[U]` | Inferred from `AWSSDK.S3`/`Grpc.Core` presence only. |
+| LV-Q-06 | `Telestream-Live-Mib.mib` object/trap inventory | Open `[U]` (partially informed) | MIB (14,541 B) ships in the MSI; parallel stream captured 36 object rows in `evidence/livestream-mib-objects.tsv` — trap model and spec integration still pending. |
+| LV-Q-07 | Web UI (if any) and `Live\documents` / `Live\scripts` roles | Open `[U]` | Assets listed by name only. |
+| LV-Q-08 | Relationship to Live Source discovery and to the Capture bundle wiring | Open `[U]` | Shared persistence service name observed; wiring unresolved. |
+
+Cross-references: requirement IDs `LS-*` (`40-*` §4) and `LV-*` (`50-*` §3); acceptance tests
+`B-01…B-12` (`90-*` §F); evidence `evidence/livesource-bundle-*.tsv`,
+`evidence/livesource-msi/*.tsv`, `evidence/livestream-msi/*.tsv`; QA `evidence/evidence-qa-report.md`.
+Test-plan references are still missing for `LS-UNINST-01`, `LV-LIC-01` and `LV-UNINST-01`.
+
+Evidence status note (2026-12-18 22:11:44 snapshot): `evidence/evidence-qa-report.md` validates
+92/92 TSVs; parallel streams also added `livesource-catalog.tsv`, `livestream-catalog.tsv`,
+`livestream-mib-objects.tsv`, `livestream-settings-identifiers.tsv`, `livesource-extract-summary.md`
+and `livestream-extract-summary.md`. These were arriving while this addendum was written and do not
+yet close any `LS-Q`/`LV-Q` row above; the specs (`40-*`/`50-*`) remain the owners of the answers.
+
+### Update — 2026-12-18 RE pass status changes
+
+| ID | New status | Evidence |
+|---|---|---|
+| WC-Q-02 / WC-Q-09 | Partially closed: `/api/v1/stats.json` + `legend.json` polled every 1000 ms, schema `{id,time_span_usec[3],points,range_max}` / `{system,outputs,names}`; `streaming` has `sessionId`/`sessionKey`; latency/speedtest member lists still open | wirecast-automation-findings.md, wirecast-native-strings.md |
+| WC-Q-03 | Closed (static): Document members, 1-based via `wirecast_missing_assets.pl`; signature pages absent | wirecast-doc-schema.md, wirecast-scriptdocs-api.tsv |
+| WC-Q-04 | Partially closed: observed `.wcst` vocabulary (40 elements / 49 attributes); `.wcstset` registered text/plain; no samples for `.wcstset`/`.wcstrec` | wirecast-doc-schema.md |
+| WC-Q-06 / WC-Q-08 / WC-Q-10 | Partially closed: host bridge commands (`apply_widget_settings`, `selectSystemFont`, `hostAppCallback`); 679 `cmd_*` tokens; `wirecast-license://<payload>` construction + DDE forms; full grammar open | wirecast-automation-findings.md, wirecast-native-strings.md |
+| SW-Q-01 / SW-Q-03 | Closed (native): binary WS ignore-payload/outgoing frame format; `<open>/<close>/<server>/<license>` XML task attributes | switch-native-gaps.md |
+| SW-Q-04 | Decision superseded: no literal missing-subtitle / timecode-discontinuity detector in payload; analysis table = Conflicts bound to AnalysisDataController (20 conflict IDs). OpenSight's own v1 checks remain an own decision | switch-export-analysis-gaps.md |
+| SW-Q-05 / SW-Q-06 / SW-Q-07 | Partially closed: editable candidates table, editability flags, codec lists, 9 iTunes profiles/69 validation strings, HLSL HDR formulas (ST.2084/HLG + Reinhard), BS.1770 modes, teletext/XDS vocabulary; numeric defaults and runtime matrices still open | switch-export-analysis-gaps.md |
+| LC-01 / LC-03 / LC-04 / LC-06 / LC-07 | Partially closed; SNMP object model verified (26 symbols, root 47445); no transport config; no REST schemas; SRT corrected above | capture-api-snmp-findings.md, capture-api-port-gaps.md |
+| LC-02 / LC-09 | Closed for scope (manifest/installer tables + carved payloads + inner MSIs) | capture-installers-components.md, capture-componentpacs-summary.md |
+| LS-Q-01..LS-Q-04, LS-Q-07 | Partially/fully informed by LS1-LS3 (8084 WS apps, 15000/8090 REST, etcd keyspace, SourceType enum, no NDI, hard-coded English UI) | 40-* addendum, livesource-*.md/tsv |
+| LV-Q-01..LV-Q-08 | Partially/fully informed by LV1-LV3 (ports, etcd-only gRPC, WCF workers, 79 REST routes, 157 WS commands, MIB 36 defs, SPA/docs) | 50-* addendum, livestream-*.md/tsv |

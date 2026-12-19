@@ -274,3 +274,20 @@ as WC-Q-06 (not yet reverse-engineered beyond these names).
   `wirecast-prefs-titles.tsv` and GUI text during ask-loop).
 - WC-Q-08: Destination-specific dialogs (facebook/linkedin/youtube/vimeo/etc.) option semantics —
   the XML only gives labels; field semantics need live verification or spec-team answers.
+
+## 10. Addendum — 2026-12-18 RE pass (W2/W3/W5)
+
+- Resource tables regenerated: keymap 173, prefs titles 193 (added windowbar tabs/column headers/bevel
+  buttons), filters 64 (12 sets; 58 with description; 7 separators), shot templates 59 inputs across
+  19 templates (+28 standalone template XMLs), scene list 21 (14 scene + 7 transition), veil
+  templates 113 (32 categories / 110 images), windows 8 in wirecast.xml (+52 other windows in 42 XMLs).
+- Scriptdocs: 49 HTML pages (39 member pages; no events; empty version/date placeholders). Three
+  broken link targets (iDocument_AssetCount, iDocument_AssetByIndex, phantom iDocLayer_AssetByIndex);
+  AssetCount()/AssetByIndex() confirmed on Document, 1-based via wirecast_missing_assets.pl.
+- Widget SDK: page->host `window.hostApp.execute('apply_widget_settings'|'selectSystemFont', json)`,
+  host->page `GetWidgetSettings/SetWidgetSettings/LoadSettings/ApplyWidgetSettingsToWidget/...`;
+  native shim in ewWebBrowser.dll (`window.chrome.webview.hostObjects.wirecast.execute`).
+- Stats page polls `/api/v1/stats.json` + `/api/v1/stats/legend.json` every 1000 ms; response array
+  `{id, time_span_usec[3], points[[usec,value]], range_max}`; legend `{system[], outputs[], names{}}`.
+- 18 scripting examples across C#/VB.NET/Perl; 7 sample-vs-doc conflicts recorded (compare_method
+  omission, transition token `faster` vs `fast`, 0- vs 1-based ShotIDByIndex, PNG vs JPEG snapshot).

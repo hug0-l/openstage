@@ -122,3 +122,52 @@ licences per lab policy; Capture tests on a Windows Server 2022 VM (software-onl
   spec question IDs raised.
 - Parity deviations require a spec-team ruling appended to the product spec (new requirement or
   accepted deviation); the test plan is then re-run for the affected ID.
+
+---
+
+## F. Bundled products: Live Source (`LS-*`) and Live Stream (`LV-*`)
+
+Added with the 2026-12-18 specimen pass (`specimen\LiveSource_3.3.0.813.exe`,
+`specimen\LiveStream_3.1.7.17.msi`). Both are installed by the single OpenCapture bundle.
+
+| ID | Ref | Test | Pass criteria |
+|---|---|---|---|
+| B-01 | bundle scope | Install the bundle on a clean VM | Capture, Source and Stream features install together; one shared persistence service is created; per-product services exist (Capture Service, Source Service, Stream Service). |
+| B-02 | LS-PKG-01, LV-PKG-01 | Silent install/uninstall/repair/log switches on both product MSIs/bundles | Exit codes 0/3010 only; per-machine install; single feature per product; downgrade refused with the documented message. |
+| B-03 | LS-PKG-02, LV-PKG-02 | Major upgrade over previous version, then downgrade attempt | Upgrade replaces older version via UpgradeCode; downgrade is blocked and detected. |
+| B-04 | LS-SVC-01, LV-SVC-01 | Inspect installed services | Auto-start own-process services with configured service account; start/stop/restart clean; no orphan worker processes after stop. |
+| B-05 | LS-PERSIST-01, LV-SVC-01 | Restart the shared persistence service while products are idle; inspect data dir | Products reconnect; own schema/keyspace is documented; no vendor keys, certs or endpoints. |
+| B-06 | LV-SVC-02 | Start a channel via Stream API/UI | Program/encode workers spawn per channel, report state, exit on channel stop; preview worker starts only when preview is requested. |
+| B-07 | LV-IPC-01 | Inspect control-plane traffic between service, workers and UI | Uses OpenCapture's published gRPC/Protobuf contract (own `.proto`); no vendor descriptors or services. |
+| B-08 | LV-OUT-01 | Configure S3 push/deploy against a local S3-compatible endpoint | Objects uploaded with configured endpoint/credentials; failure surfaces an actionable error; no AWS SDK required at runtime. |
+| B-09 | LV-SNMP-01 | Walk the agent's enterprise OIDs | OIDs match objects re-derived from `Telestream-Live-Mib.mib`; traps fire for loss-of-signal/encoder/disk events. |
+| B-10 | LS-WEB-01, LS-QT-01 | Open the Source web UI and request a legacy QuickTime-only asset | Own `wwwroot` pages load; unsupported legacy formats return a clear error without Apple/QuickTime binaries present. |
+| B-11 | LS-CODEC-01, LV-CODEC-01 | Binary/content audit of installer | No vendor codec/DLL/AMA shim/QuickTime binaries/assets; open-format probe passes; FFmpeg bridge optional. |
+| B-12 | LS-ID-01, LV-ID-01 | `--version` of all bundle binaries and installer metadata | Own names/versions only; no Telestream marks, original ProductCode/UpgradeCode or licence assemblies. |
+
+---
+
+## G. RE-pass derived tests (2026-12-18)
+
+Reference IDs from the addenda; each row adds a concrete pass criterion.
+
+| ID | Ref | Test | Pass criteria |
+|---|---|---|---|
+| W-31 | WC-Q-02 | Poll stats feed | Own `/api/v1/stats.json` returns array `{id,time_span_usec[3],points[[usec,value]],range_max}` at 1 s cadence; legend has `system[]`, `outputs[{id,stats[]}]`, `names{}`. |
+| W-32 | WC-Q-08/10 | Command registry coverage | Every command in the 679-token `cmd_*` inventory is either registered or explicitly listed as N/A; `openstage://<command>?params` and DDE-style `[uri_scheme(...)]` equivalents dispatch without crash. |
+| W-33 | WC-M-xx | Scripting sample compatibility | The 7 recorded sample-vs-doc conflicts (compare_method optional, transition token `fast` only, 1-based indices, int booleans, PNG snapshot) behave as documented in the addendum. |
+| S-31 | SW-01 | Binary WS frame | Outgoing frame starts `0x01` + BE32 frame number + 3 zero bytes + encoded image; incoming binary frame is accepted and ignored without closing the connection. |
+| S-32 | SW-01 | Audio meter JSON | `channel` is an array of `{peak,rms}`; `track[]` carries `momentary`, `short term`, `integrated`, `range`. |
+| S-33 | SW-01 | Port validation messages | Port <=1023 reports the standard-port-range message; >1023 duplicate reports the already-in-use message. |
+| S-34 | SW-03 | URL -> XML task | `switch://open?file=...` yields `<open file=.../>`; `close`/`server`/`license` roots map with the verified attributes (`jumptotime`, `jumptotimecode`, `timecodesource`, `jumptoframe`, `port`, `serialNumber`). |
+| L-31 | LC-01 | Reserved ports | A Web Service trigger bound to 8083/8084/8086/8089/8090/15000/18000 is rejected silently (no job); 17000/19000 action ports work when configured. |
+| L-32 | LC-03 | SNMP object model | Agent exposes the 26 re-derived objects and 3 notifications under enterprise 47445; `liveDiskSpaceEv` `telp.1.10.0.3` present. |
+| L-33 | LC-04 | SRT defaults | New SRT source shows buffer 120,000,000 B and flow-control 81,920 packets; validation enforces flow_control*1472 > buffer. |
+| LS-31 | LS-Q-01 | Source WS/REST ports | Source Manager WS on 8084 (`/api`), REST/Swagger on 15000 and 8090, 37 WS commands accepted, auth token required for edit. |
+| LS-32 | LS-Q-02 | etcd keyspace | Keys are `<Type>\0<Guid>` in the configured etcd with XML values; credential fields encrypted; lease keys `Machine<guid>SourceMachine` TTL ~5 s. |
+| LS-33 | LS-Q-04 | Source kinds | SDI/TS/RTMP/SRT/ST2022/ST2110/FileLoop/Slate/RTP (no NDI) accepted; URI schemes `sdi://`, `st2022://`, `st2110://`, `srt://`, `ts://`, `rtmp://`, `slate://` parse with documented params. |
+| LV-31 | LV-Q-01 | Stream ports | 8083 WS (157 commands), 18000 REST (79 routes/Swagger), 8089 AppServer routes, 15000 Source REST all reachable; 8084/1935/2379/2380/163 match the port map. |
+| LV-32 | LV-Q-04 | Worker lifecycle | Channel start creates program/encode workers (generated exe or own process), connected over named pipe/local channel within 15 s; stop/complete tears them down; preview optional. |
+| LV-33 | LV-Q-05 | Outputs | All 11 PackageType values accepted; S3 push uploads `s3Path + fileName`; .m3u8/MPD completion checks and retries observed. |
+| LV-34 | LV-Q-06 | SNMP traps | 8 traps `telp.1.10.0.1..8` emitted to configured trap target; agent listens UDP 163; root 47445. |
+| A-13 | LS-UNINST-01, LV-LIC-01, LV-UNINST-01 | Uninstall + licence states | Uninstall removes services/binaries (persistence removed only on explicit choice); licence states demo/expired/licensed are own format; no vendor activation. |

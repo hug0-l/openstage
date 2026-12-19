@@ -620,3 +620,22 @@ strings nor requires calling Telestream cloud services.
 ## 13. Open questions specific to Wirecast
 See `01-methodology.md` §5: WC-Q-01 (127.0.0.1:7272), WC-Q-02 (stats JSON), WC-Q-03
 (AssetCount/AssetByIndex), WC-Q-04 (full `.wcst`/`.wcstset`/`.wcstrec`), WC-Q-05 (settings store).
+
+## 14. Addendum — 2026-12-18 RE pass (W1/W2/W5)
+
+- Counts corrected: `wirecast-prefs-titles.tsv` 193 rows; shot templates 19 templates / 59 input
+  records (+28 standalone `p_shot_template_*.xml`); `scene_list.xml` = 14 media-type-5 scene
+  layouts + 7 media-type-6 transition layouts (not 21 of one kind); veil templates 113.
+- `.wcst` observed vocabulary: 40 elements, 9 element names, 49 distinct attributes
+  (`tutorial.wcst`, UTF-8 no XML declaration). `.wcstset` is registered text/plain as
+  `Wirecast.SettingsDocument`; `.wcstrec` is recovery/temp-doc related. No samples for the last two.
+- Legacy outputs: `eva_plugins\flash.dll` (RTMP/RTMPS), `quicktime.dll` (QuickTime/RTSP +
+  record-to-disk), `windowsmedia.dll` (WMV/WMA writer) are output/encoder plugins, not filters.
+  Only two OutputSDK outputs ship: `BlackMagicOut`, `NDIOutput`. Encoder stack also contains
+  x264 0.163, MainConcept H.264/AAC, Intel Media SDK, Apple ProRes API (third-party; replace).
+- Plugin inventory: `evidence/wirecast-plugins.tsv` (729 rows). Notable: `TaskWebstream` ships a
+  whole VLC 3.0.16 tree (mostly dormant); `audio_plugins` are mda-vst VST2 effects;
+  `Tasks\TaskSkottie\titles.jslib` is a SQLite DB with 48 Lottie titles; Zoom SDK 6.4 dominates
+  `TaskZoomMeeting` (~272 MB); virtual camera/mic are DirectShow/WDM drivers.
+- AssetCount/AssetByIndex: 1-based Document members; dedicated scriptdoc pages missing
+  (evidence/wirecast-doc-schema.md, wirecast-scriptdocs-api.tsv).

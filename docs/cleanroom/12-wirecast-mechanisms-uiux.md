@@ -448,3 +448,27 @@ the `wirecast.xml` resource references; the name-based lookup itself is generic.
   active output rule, captions transcription embed CEA-608/708 present in TS output.
 - **WC-M-08**: HTTP state/stats endpoints exist at loopback with documented paths; OAuth
   callbacks accepted on localhost:8789; welcome page served.
+
+## 9. Addendum — 2026-12-18 native string pass (W4, W5)
+
+See `evidence/wirecast-native-strings.md` (679 cmd_* tokens, section 9 deltas D1-D19) for full detail.
+- Routes confirmed + `/pages*` bare and prefix, localhost:8789, `127.0.0.1:7272` (role unknown;
+  six code xrefs, near Desktop Presenter strings). State handlers: `streaming` references literal
+  `sessionId`/`sessionKey`; `latency`/`speedtest` have no member-name literals.
+- Multistream/session JSON keys and endpoint templates recovered (controllerUrl, maxActiveSessions,
+  rtmpUrl, session/{}/start|stop|destination...); billing/licence endpoints present (not to be called).
+- `cmd_*`: 679 unique tokens (671 Wirecast.exe, 20 eva.dll; 8 eva-only) incl. parameterised forms
+  (`cmd_show_addsource_dialog?placeholder={}`, `cmd_configure_iso:`). 650 whole-string literals.
+- `wirecast://` and `wirecast-license://` prefixes in eva.dll; `wirecast-license://<payload>` is
+  concatenated as `cmd_install_license_<payload>`; `ParseURLStringParameters` exists. DDE bridge
+  `[open("<path>")]`, `[uri_scheme("<url>")]`, `System` service.
+- `wirecastd.exe`: loopback 127.0.0.1 RPC daemon (`-port -guid -task -deadmantimer`, pm::* messages),
+  task workers launched with `-name/-port/-task/-guid`, `.net.telestream.pm` shm queue + 33 pm::tsrc::*.
+- Recovery: `wirecast_check_crash.txt`, `wcst_temp_docs`, `.wcstrec`, `{0}_{1}.wcst`, `wirecast errors`.
+- Updater: `https://www.telestream.net/updater/{}/update-{}.xml?os=win`, 13 pref_update_* keys.
+- Telemetry: Snowplow C++ tracker, snowcollector.telestream.net, telestreamAnalytics.db,
+  13 Iglu schemas, opt-in dialog keys (replace with own/opt-in or none).
+- Prefs paths: legacy Vara `%USERPROFILE%\Application Data\Vara Software\...`,
+  `net.telestream.wirecast.xml`, `C:\ProgramData\Telestream\{}.xml`, Roaming/Local AppData
+  KnownFolder GUIDs, IconCache thumbnails.
+- Open: latency/speedtest JSON members; full wirecast:// grammar; wirecastd RPC schema; 7272 role.
