@@ -4,8 +4,10 @@
 //! Serves on `127.0.0.1:<port>`:
 //! - `GET /` (and `/index.html`) -> embedded `ui/index.html`
 //! - `GET /ui/app.js`, `GET /ui/style.css` -> embedded Web GUI assets
-//! - `GET /api/v1/state/{latency,streaming,speedtest,outputs}`, `GET /api/v1/stats.json`
-//! - `POST /api/v1/actions/{open,switch,auto-live,transition-speed,output}`
+//! - `GET /api/v1/state/{latency,streaming,speedtest,outputs}`, `GET /api/v1/commands`
+//! - `GET /api/v1/stats.json` (object without `args`, curve array with `args`),
+//!   `GET /api/v1/stats/legend.json`
+//! - `POST /api/v1/actions/{open,switch,auto-live,transition-speed,output,command,...}`
 //!
 //! The shared [`ServerState`] lives behind a `Mutex` and each connection is
 //! handled on its own short-lived thread, so concurrent GUI polling and
@@ -24,12 +26,15 @@ use serde_json::{json, Value};
 
 use crate::actions;
 use crate::automation::App;
+use crate::commands::{self, PlaybackState};
 use crate::document::Document;
 use crate::http::{self, stats_json};
 use crate::latency::LatencyGovernor;
 use crate::playlists::{default_playlists, Playlist};
 use crate::settings::Settings;
+use crate::stats::{self, MetricsRing};
 use crate::ui;
+use crate::{CommandContext, CommandRegistry};
 
 /// Default app title used by the state server's single document.
 pub const DEFAULT_DOCUMENT_TITLE: &str = "OpenStage";
@@ -89,6 +94,16 @@ pub struct ServerState {
     pub playlists: Vec<Playlist>,
     /// Filesystem path the current document was opened from / last saved to.
     pub doc_path: Option<String>,
+    /// Preloaded command registry: all 679 evidence identifiers, with real
+    /// handlers for the mapped core transport/UI commands.
+    pub commands: CommandRegistry,
+    /// Playback/transport state mutated by command handlers and exposed in state JSON.
+    pub playback: PlaybackState,
+    /// Last dispatched command name and server-clock timestamp (ms).
+    pub last_command: Option<String>,
+    pub last_invoked_ms: Option<u64>,
+    /// Ring buffer of real server metric samples (`/api/v1/stats.json?args=...`).
+    pub metrics: MetricsRing,
     /// When set, settings updates are persisted to this JSON file.
     settings_path: Option<PathBuf>,
     started: Instant,
@@ -101,7 +116,7 @@ impl ServerState {
 
     /// Build state that also persists settings updates to `settings_path`.
     pub fn with_settings_path(settings: &Settings, config: ServerConfig, settings_path: Option<PathBuf>) -> Self {
-        Self {
+        let mut state = Self {
             app: default_app(),
             governor: LatencyGovernor::new(settings.fixed_latency_ms),
             config,
@@ -109,20 +124,56 @@ impl ServerState {
             settings: settings.clone(),
             playlists: default_playlists(),
             doc_path: None,
+            commands: commands::preloaded_registry(),
+            playback: PlaybackState::new(),
+            last_command: None,
+            last_invoked_ms: None,
+            metrics: MetricsRing::new(stats::METRICS_RING_CAPACITY),
             settings_path,
             started: Instant::now(),
-        }
+        };
+        let footprint = state.state_footprint_bytes();
+        state.metrics.push_initial(footprint);
+        state
+    }
+
+    /// Microseconds since this state was created (server clock).
+    pub fn now_usec(&self) -> u64 {
+        self.started.elapsed().as_micros().min(u64::MAX as u128) as u64
+    }
+
+    /// Own state-footprint gauge in bytes (document XML + outputs JSON + settings JSON
+    /// + playlist overhead). Used for the `memory` stat sample; not OS RSS.
+    fn state_footprint_bytes(&self) -> u64 {
+        let doc_bytes = self
+            .app
+            .documents
+            .first()
+            .map(|d| d.to_wcst_string().len() as u64)
+            .unwrap_or(0);
+        let outputs_bytes = serde_json::to_string(&http::state_outputs(&self.app.outputs))
+            .map(|s| s.len() as u64)
+            .unwrap_or(0);
+        let settings_bytes = serde_json::to_string(&self.settings.to_json())
+            .map(|s| s.len() as u64)
+            .unwrap_or(0);
+        64 + doc_bytes + outputs_bytes + settings_bytes + (self.playlists.len() as u64) * 64
+    }
+
+    /// Sample the real server counters into the metric ring (called once per request).
+    pub fn sample_metrics(&mut self) {
+        let t_usec = self.now_usec();
+        let bytes = self.state_footprint_bytes();
+        self.metrics.record(t_usec, bytes);
     }
 
     /// `/api/v1/settings` document: the full settings JSON plus read-only
-    /// information for the Preferences pages (version, licence, update source,
+    /// information for the Preferences pages (version, update source,
     /// settings-file location, live governor values and document path).
     pub fn settings_json(&self) -> Value {
         let mut value = self.settings.to_json();
         if let Value::Object(map) = &mut value {
             map.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
-            map.insert("license".into(), json!("Apache-2.0"));
-            map.insert("edition".into(), json!("community"));
             map.insert("update_source".into(), Value::Null);
             map.insert(
                 "settings_file".into(),
@@ -140,6 +191,121 @@ impl ServerState {
             map.insert("documentPath".into(), json!(self.doc_path));
         }
         value
+    }
+
+    /// Execute a command through the preloaded registry and record the invocation.
+    /// Returns `false` (unknown command) without side effects when the name is not
+    /// registered.  `cmd_main_go_<speed>` is accepted as a prefix-resolved transition
+    /// speed command (`slowest|slow|normal|fast|faster|fastest`) because the evidence
+    /// inventory carries the `cmd_main_go_` prefix token.
+    pub fn execute_command(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let now_ms = self.now_ms();
+        if !self.commands.contains(name) {
+            let speed = match name.strip_prefix("cmd_main_go_") {
+                Some("slowest") => Some("slowest"),
+                Some("slow") => Some("slow"),
+                Some("normal") => Some("normal"),
+                Some("fast") | Some("faster") => Some("fast"),
+                Some("fastest") => Some("fastest"),
+                _ => None,
+            };
+            return match speed {
+                Some(speed) if self.commands.contains("cmd_main_go_") => {
+                    if let Some(doc) = self.app.documents.first_mut() {
+                        let _ = doc.set_transition_speed(speed);
+                    }
+                    self.last_command = Some(name.to_string());
+                    self.last_invoked_ms = Some(now_ms);
+                    true
+                }
+                _ => false,
+            };
+        }
+        let executed = {
+            let App { documents, outputs } = &mut self.app;
+            let mut ctx = CommandContext {
+                doc: documents.first_mut(),
+                playback: &mut self.playback,
+                outputs,
+                now_ms,
+            };
+            self.commands.trigger_with(name, &mut ctx)
+        };
+        if executed {
+            self.last_command = Some(name.to_string());
+            self.last_invoked_ms = Some(now_ms);
+        }
+        executed
+    }
+
+    /// Dispatch a `openstage://` or `wirecast://` URI through the preloaded
+    /// command registry.  Returns true only when a registered command executed.
+    pub fn dispatch_uri(&mut self, uri: &str) -> bool {
+        match crate::uri::parse_uri(uri) {
+            crate::uri::UriAction::Command { command, .. } => self.execute_command(&command),
+            crate::uri::UriAction::Unknown => false,
+        }
+    }
+
+    /// Command summary included in the state JSON.
+    pub fn command_state_json(&self) -> Value {
+        json!({
+            "registered": self.commands.len(),
+            "lastCommand": self.last_command,
+            "lastInvokedMs": self.last_invoked_ms,
+        })
+    }
+
+    /// `/api/v1/stats.json` object response (no `args` query): the OpenStage
+    /// document/layer/playlist document plus runtime `playback` and `commands`.
+    pub fn stats_object(&self) -> Value {
+        let Some(doc) = self.app.documents.first() else {
+            return Value::Null;
+        };
+        let mut value = stats_json(doc, &self.playlists);
+        if let Value::Object(map) = &mut value {
+            map.insert("playback".into(), self.playback.to_json());
+            map.insert("commands".into(), self.command_state_json());
+        }
+        value
+    }
+
+    /// `/api/v1/commands` — registered command count and names.
+    pub fn commands_json(&self) -> Value {
+        json!({
+            "count": self.commands.len(),
+            "names": self.commands.names(),
+            "lastCommand": self.last_command,
+            "lastInvokedMs": self.last_invoked_ms,
+        })
+    }
+
+    /// `/api/v1/stats.json?args=<JSON>` — specimen-shaped curve array from real samples.
+    fn handle_stats_query(&self, raw_args: &str) -> (u16, Value) {
+        let query = match stats::parse_args(raw_args) {
+            Ok(q) => q,
+            Err(e) => return (400, json!({ "error": e })),
+        };
+        let now_usec = self.now_usec();
+        let now_unix_usec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_micros().min(i64::MAX as u128) as i64)
+            .unwrap_or(0);
+        match stats::query_response(
+            &self.metrics,
+            &self.app.outputs,
+            &query,
+            now_usec,
+            now_unix_usec,
+            self.settings.canvas.fps as f64,
+        ) {
+            Ok(v) => (200, v),
+            Err(e) => (400, json!({ "error": e })),
+        }
     }
 
     /// Let the governor and open document reflect the live settings (called
@@ -164,14 +330,36 @@ impl ServerState {
             }
             return (405, json!({ "error": "method not allowed" }));
         }
+        if clean == "/api/v1/commands" {
+            if !method.eq_ignore_ascii_case("GET") {
+                return (405, json!({ "error": "method not allowed" }));
+            }
+            return (200, self.commands_json());
+        }
         if clean == "/api/v1/stats.json" {
             if !method.eq_ignore_ascii_case("GET") {
                 return (405, json!({ "error": "method not allowed" }));
             }
+            // Specimen-compatible curve array when `args` is supplied; the
+            // OpenStage object document is kept for requests without `args`.
+            if let Some(raw_args) = query_param(path, "args") {
+                return self.handle_stats_query(&raw_args);
+            }
             return match self.app.documents.first() {
-                Some(doc) => (200, stats_json(doc, &self.playlists)),
+                Some(_) => (200, self.stats_object()),
                 None => (409, json!({ "error": "no document open" })),
             };
+        }
+        if clean == "/api/v1/stats/legend.json" {
+            if !method.eq_ignore_ascii_case("GET") {
+                return (405, json!({ "error": "method not allowed" }));
+            }
+            if let Some(raw_args) = query_param(path, "args") {
+                if let Err(e) = stats::parse_legend_args(&raw_args) {
+                    return (400, json!({ "error": e }));
+                }
+            }
+            return (200, stats::legend_json(&self.app.outputs));
         }
         let ns = self.started.elapsed().as_nanos();
         let qpc = ns.min(u64::MAX as u128) as u64;
@@ -203,6 +391,40 @@ impl ServerState {
         let clean = path.split('?').next().unwrap_or(path);
         if !actions::is_action_path(clean) {
             return (404, json!({ "error": "not found" }));
+        }
+        if clean == "/api/v1/actions/command" {
+            let parsed: Value = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+            };
+            let Some(name) = parsed
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return (400, json!({ "error": "'name' must be a non-empty string" }));
+            };
+            if self.execute_command(name) {
+                return (
+                    200,
+                    json!({
+                        "executed": true,
+                        "registered": true,
+                        "command": name,
+                        "lastInvokedMs": self.last_invoked_ms,
+                    }),
+                );
+            }
+            return (
+                404,
+                json!({
+                    "error": format!("unknown command '{name}'"),
+                    "executed": false,
+                    "registered": false,
+                    "command": name,
+                }),
+            );
         }
         let now_ms = self.now_ms();
         let result = {
@@ -350,6 +572,8 @@ impl ServerState {
     ) -> ServerResponse {
         let clean = target.split('?').next().unwrap_or(target);
         let method = method.to_ascii_uppercase();
+        // One real metric sample per served request.
+        self.sample_metrics();
         match method.as_str() {
             "GET" => {
                 if actions::is_action_path(clean) {

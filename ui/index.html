@@ -552,7 +552,6 @@
         <button class="prefs-page-btn is-active" type="button" data-prefs-page="general">General</button>
         <button class="prefs-page-btn" type="button" data-prefs-page="canvas">Canvas</button>
         <button class="prefs-page-btn" type="button" data-prefs-page="shot-display">Shot Display</button>
-        <button class="prefs-page-btn" type="button" data-prefs-page="licenses">Licenses</button>
         <button class="prefs-page-btn" type="button" data-prefs-page="update">Update</button>
         <button class="prefs-page-btn" type="button" data-prefs-page="shortcuts">Shortcuts</button>
         <button class="prefs-page-btn" type="button" data-prefs-page="controllers">Controllers</button>
@@ -575,7 +574,6 @@
               <label class="field"><span class="field-label">Fixed latency target (ms)</span><input class="input" id="pref-input-latency" type="number" min="0" step="1" inputmode="decimal" required></label>
               <label class="field"><span class="field-label">Snapshots directory</span><input class="input" id="pref-input-snapshots" type="text" spellcheck="false" required></label>
               <label class="check-field"><input type="checkbox" id="pref-input-autolive-open"><span>Enable AutoLive when a document is opened</span></label>
-              <label class="check-field"><input type="checkbox" id="pref-input-hide-unlicensed"><span>Hide features outside the community licence (nothing is gated today)</span></label>
             </div>
             <div class="prefs-form-actions"><button class="btn btn-primary" type="submit" id="pref-general-save">Apply general settings</button><span class="field-hint">Applied live: governor target, snapshot destination and AutoLive-on-open.</span></div>
           </form>
@@ -618,19 +616,6 @@
             </div>
             <div class="prefs-form-actions"><button class="btn btn-primary" type="submit" id="pref-display-save">Apply display defaults</button></div>
           </form>
-        </div>
-
-        <div class="prefs-pane" data-prefs-pane="licenses" hidden>
-          <h3 class="panel-heading">Licenses</h3>
-          <div class="prop-list">
-            <div class="prop-row"><span class="prop-label">Product:</span><span class="prop-value">OpenStage</span></div>
-            <div class="prop-row"><span class="prop-label">Licence:</span><span class="prop-value" id="pref-license">Apache-2.0</span></div>
-            <div class="prop-row"><span class="prop-label">Edition:</span><span class="prop-value" id="pref-edition">community</span></div>
-            <div class="prop-row"><span class="prop-label">Version:</span><span class="prop-value" id="pref-lic-version">—</span></div>
-            <div class="prop-row"><span class="prop-label">Dependencies:</span><span class="prop-value">serde_json (MIT / Apache-2.0)</span></div>
-            <div class="prop-row"><span class="prop-label">Gated features:</span><span class="prop-value" id="pref-license-gated">None — every OpenStage feature is available under the community licence.</span></div>
-          </div>
-          <p class="panel-note">All branding, visuals and code in this build are OpenStage-owned and licensed under Apache-2.0. No third-party UI assets or fonts are bundled.</p>
         </div>
 
         <div class="prefs-pane" data-prefs-pane="update" hidden>

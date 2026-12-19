@@ -2,7 +2,7 @@
  * Own visuals and code. Workspace: 11-menu bar, Preview/Program monitors with
  * real local media (via /api/v1/media) or generated SVG slates, transport,
  * WebAudio analyser meters, transition bar, 6-tab Inspector, Shot Bin with
- * playlists, Output Settings, 10-page Preferences, About and Recordings. */
+ * playlists, Output Settings, 9-page Preferences, About and Recordings. */
 (function () {
   'use strict';
 
@@ -12,7 +12,7 @@
   var DEFAULT_SPEEDS = { slowest: 2000, slow: 1200, normal: 800, fast: 400, fastest: 150 };
   var FALLBACK_LAYERS = ['Title', 'Foreground', 'Normal', 'Background', 'Audio'];
   var LAYOUTS = ['both', 'preview', 'live'];
-  var PREFS_PAGES = ['general', 'canvas', 'shot-display', 'licenses', 'update', 'shortcuts', 'controllers', 'advanced', 'debug', 'private'];
+  var PREFS_PAGES = ['general', 'canvas', 'shot-display', 'update', 'shortcuts', 'controllers', 'advanced', 'debug', 'private'];
   var INSPECTOR_TABS = ['shot', 'video', 'audio', 'chroma', 'motion', 'misc'];
   var HIGHLIGHT_KEY = 'openstage.gui.highlight';
   var SELECTION_KEY = 'openstage.gui.selection';
@@ -103,14 +103,11 @@
     prefLatDrift: $('pref-lat-drift'), prefLatStep: $('pref-lat-step'),
     prefGeneralForm: $('pref-general-form'), prefInputLatency: $('pref-input-latency'),
     prefInputSnapshots: $('pref-input-snapshots'), prefInputAutoliveOpen: $('pref-input-autolive-open'),
-    prefInputHideUnlicensed: $('pref-input-hide-unlicensed'),
     prefCanvasForm: $('pref-canvas-form'), prefInputCanvasW: $('pref-input-canvas-w'),
     prefInputCanvasH: $('pref-input-canvas-h'), prefInputCanvasFps: $('pref-input-canvas-fps'),
     prefCanvasCurrent: $('pref-canvas-current'),
     prefDisplayForm: $('pref-display-form'), prefInputShowIds: $('pref-input-show-ids'),
     prefInputShowLayerNum: $('pref-input-show-layer-num'), prefInputCompact: $('pref-input-compact'),
-    prefLicense: $('pref-license'), prefEdition: $('pref-edition'), prefLicVersion: $('pref-lic-version'),
-    prefLicenseGated: $('pref-license-gated'),
     prefUpdateVersion: $('pref-update-version'), prefUpdateSource: $('pref-update-source'),
     prefUpdateChecked: $('pref-update-checked'), prefCheckUpdate: $('pref-check-update'),
     prefUpdateResult: $('pref-update-result'),
@@ -1731,7 +1728,6 @@
       setVal(el.prefInputLatency, String(set.fixed_latency_ms));
       setVal(el.prefInputSnapshots, set.snapshots_dir || '');
       setChk(el.prefInputAutoliveOpen, set.auto_live_on_by_default);
-      setChk(el.prefInputHideUnlicensed, set.hide_unlicensed_features);
       var canvas = canvasPrefs();
       setVal(el.prefInputCanvasW, String(canvas.width));
       setVal(el.prefInputCanvasH, String(canvas.height));
@@ -1745,12 +1741,6 @@
       setChk(el.prefInputRememberSelection, pv.remember_selection);
       setChk(el.prefInputHighlightBorders, pv.highlight_borders);
       setChk(el.prefInputConfirmClear, pv.confirm_clear_playlist);
-      setText(el.prefLicense, set.license || 'Apache-2.0');
-      setText(el.prefEdition, set.edition || 'community');
-      setText(el.prefLicVersion, 'v' + (set.version || '?'));
-      setText(el.prefLicenseGated, set.hide_unlicensed_features
-        ? '“Hide unlicensed features” is enabled; nothing is gated in the community edition.'
-        : 'None — every OpenStage feature is available under the community licence.');
       setText(el.prefUpdateVersion, 'v' + (set.version || '?'));
       setText(el.prefUpdateSource, set.update_source ? String(set.update_source) : 'not configured');
     }
@@ -2157,8 +2147,7 @@
     await postSettings({
       fixed_latency_ms: latency,
       snapshots_dir: snaps,
-      auto_live_on_by_default: el.prefInputAutoliveOpen.checked,
-      hide_unlicensed_features: el.prefInputHideUnlicensed.checked
+      auto_live_on_by_default: el.prefInputAutoliveOpen.checked
     }, 'General settings applied');
   }
 

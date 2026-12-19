@@ -3,11 +3,14 @@
 OpenStage exposes a small, loopback-only JSON state feed, a set of POST control actions and an
 embedded Web GUI while `openstage serve` (or its `openstage ui` alias) is running.
 The path names (`/api/v1/state/latency`, `/api/v1/state/streaming`,
-`/api/v1/state/speedtest`, `/api/v1/stats.json`) are kept as integration points; **all JSON
-member sets and action schemas below are OpenStage-owned** (cleanroom decision WC-Q-02 /
-WC-Q-09) and are not a compatibility requirement with any other product. There is no cloud
-service: `speedtest` only reports the locally configured relay endpoint, and the Web GUI makes
-same-origin requests only.
+`/api/v1/state/speedtest`, `/api/v1/stats.json`, `/api/v1/stats/legend.json`) are kept as
+integration points. The plain `stats.json` object document and all action schemas are
+OpenStage-owned (cleanroom decision WC-Q-02 / WC-Q-09). The `stats.json?args=...` curve array
+and `stats/legend.json` follow the recovered specimen shapes; their metric **values** are
+OpenStage's own real server samples (see [Stats endpoints](#specimen-shaped-stats-endpoints)).
+There is no cloud service: `speedtest` only reports the locally configured relay endpoint, and
+the Web GUI makes same-origin requests only. OpenStage is an OSS build: there is no product
+licensing, licence URI scheme or licence UI.
 
 ## Running the server
 
@@ -40,8 +43,9 @@ openstage ui <port> [--session-id X] [--session-key Y] [--streaming]   # alias o
   state routes. `POST` is accepted only on the [action endpoints](#action-endpoints-post).
   `POST` to any other path returns `405 Method Not Allowed` with `Allow: GET`; `GET` on an
   action endpoint returns `405` with `Allow: POST`. Every `405` carries an `Allow` header.
-- JSON responses have `Content-Type: application/json` and a single JSON object body. Query
-  strings are ignored on every route. UI assets carry `text/html; charset=utf-8`,
+- JSON responses have `Content-Type: application/json`. Most routes return a single JSON
+  object; `GET /api/v1/stats.json?args=...` returns a JSON array (see below). Query strings are
+  ignored except for `args` on the stats routes. UI assets carry `text/html; charset=utf-8`,
   `text/javascript; charset=utf-8` or `text/css; charset=utf-8`.
 - Action request bodies are JSON objects sent with `Content-Length` (at most 64 KiB; larger
   bodies return `413`). The request head is limited to 16 KiB.
@@ -106,7 +110,9 @@ Local report for the configured relay endpoint (no Telestream cloud is contacted
 
 ## `GET /api/v1/stats.json`
 
-Statistics document for the served document.
+Without `args`, returns the OpenStage statistics **object** for the served document (the Web GUI
+and existing tests use this form). With `?args=<URL-encoded JSON>`, returns the specimen-shaped
+curve **array** described in [Specimen-shaped stats endpoints](#specimen-shaped-stats-endpoints).
 
 | Member | Type | Meaning |
 |---|---|---|
@@ -123,8 +129,11 @@ Statistics document for the served document.
 | `transitionSlots` | array of object | `{ "index": 1\|2, "name": "Transition N", "active": boolean }` — the two persisted transition slots (`activeTransition` is the active one) |
 | `playlists` | array of object | `{ "index": 1-based integer, "name": string, "shotIds": [1-based shot IDs], "count": integer }` — defaults are `Playlist 1` and `Playlist 2`, both empty |
 | `visibleLayers` | array of boolean | per-layer visibility flags from the document runtime state |
+| `playback` | object | runtime playback/transport state: `{ "mode": "stopped"\|"playing"\|"paused", "playing": bool, "paused": bool, "loop": bool, "loopShot": bool, "captions": bool, "autoplay": bool, "activeLayer": 0-based int, "step": int, "replaySpeed": string }` |
+| `commands` | object | command registry summary: `{ "registered": 679, "lastCommand": string\|null, "lastInvokedMs": uint\|null }` |
 
-Example for a freshly started `openstage serve 8789`:
+Example for a freshly started `openstage serve 8789` (with `playback` and `commands` added at
+the end of the object):
 
 ```json
 {
@@ -158,6 +167,101 @@ Example for a freshly started `openstage serve 8789`:
 
 `open` (below) replaces the document; `shots` and `document.title` then describe the loaded file
 (title = `.wcst` file stem).
+
+## Specimen-shaped stats endpoints
+
+These two routes keep the recovered original route names and JSON shapes. All metric **values**
+are OpenStage-owned and clearly not vendor counters: a small ring buffer (512 samples) is
+sampled on every served HTTP request. `cpu` is a request-workload proxy (requests in the last
+1 second, capped at 100, units `%`); `memory` is a state-footprint gauge (serialized document +
+outputs + settings bytes divided by 1 GiB, units `GB`, **not** OS RSS). Output stats are derived
+from these counters/state where available (`document_fps` = canvas fps while an output is
+active, `output_bps` = footprint bytes × 8 while active, `packets_sent` = request count,
+`bytes_sent` = footprint bytes, `duration` = uptime ms); encoder-only counters that OpenStage
+does not have are `0`.
+
+### `GET /api/v1/stats/legend.json`
+
+Query: optional `args=<URL-encoded JSON object>`; only the `doc_id` member is read (default 0,
+ignored by the single-document server; non-object/invalid JSON returns `400`). Response `200`:
+
+```json
+{
+  "system": ["cpu", "memory"],
+  "outputs": [
+    { "id": "1", "stats": ["o1_document_fps", "o1_output_bps", "...20 entries total..."] },
+    { "id": "iso", "stats": ["oiso_document_fps", "oiso_output_bps", "oiso_videoQueueSeconds", "oiso_audioQueueSeconds"] }
+  ],
+  "names": {
+    "cpu": "CPU usage",
+    "memory": "Memory usage",
+    "1": "rtmp://studio/primary",
+    "o1_document_fps": "FPS"
+  }
+}
+```
+
+- `outputs` has one live entry per configured destination (id `"1"`, `"2"`, ... in destination
+  order, 20 stats each) and an `"iso"` entry while ISO record is on (4 stats). With no
+  configured outputs it is `[]` and `names` holds only the system entries.
+- Stat ids are `o{output_id}_{statName}` using the recovered stat names; `names` maps every
+  output id and stat id to a display label.
+
+### `GET /api/v1/stats.json?args=<URL-encoded JSON object>`
+
+`args` members and defaults (recovered):
+
+| Member | Default | Validation / semantics |
+|---|---|---|
+| `requested_stats_ids` | `[]` | array of stat id strings; duplicates and empty strings ignored; unknown/not-present ids are skipped |
+| `time_utc_sec` | `0` | Unix seconds; `0` = window ending at the current time, otherwise window ending at this timestamp |
+| `duration_sec` | `60` | integer `1..=86400`; otherwise `400` |
+| `resample` | `4294967295` | clamped to `duration_sec`; `0` → `400`; point count = `duration_sec / (duration_sec / min(resample, duration_sec))` |
+| `doc_id` | `0` | integer document selector (single-document server) |
+
+Response `200` is a JSON **array** of curve objects (empty array when no requested id is
+available):
+
+```json
+[
+  {
+    "id": "cpu",
+    "time_span_usec": [1700000000000000, 1700000060000000, 1000000],
+    "points": [[1700000000000000, 0.0], [1700000001000000, 1.0]],
+    "units": "%",
+    "range_max": 100
+  }
+]
+```
+
+- `time_span_usec` is `[start_usec, end_usec, 1000000]`; the third element is the recovered
+  constant.
+- `points` has the effective point count; `t = start_usec + span_usec * i / count` (integer
+  microseconds) and the value is the bucket average of the ring samples falling in that bucket.
+  Empty buckets carry the previous value forward (0 before the first sample).
+- `units`/`range_max` follow the recovered stat tables (`cpu` `%` / seed 100, `memory` `GB`,
+  `document_fps` `fps` / seed 60, etc.); `range_max` is at least `max(int(max_value + 1), seed, 1)`.
+- Invalid `args` JSON or out-of-range `duration_sec`/`resample` returns `400`
+  `{"error": "..."}`. Without `args`, `/api/v1/stats.json` returns the object document above.
+
+## `GET /api/v1/commands`
+
+Returns the preloaded command registry contents:
+
+```json
+{ "count": 679, "names": ["cmd_about_box", "..."], "lastCommand": null, "lastInvokedMs": null }
+```
+
+`names` are the 679 `cmd_*` identifiers from the evidence Appendix A inventory (sorted, in
+`src/commands_list.rs`). Every identifier is registered; mapped core commands
+(`cmd_switch_go` → document Go on the active/preview layer, `cmd_toggle_autolive` /
+`cmd_autolive_toggle`, `cmd_main_go_<speed>` transition speed, pattern `cmd_go_*_layer` /
+`cmd_open_*_layer`, transport play/pause/step, `cmd_playlist_loop`, `cmd_playlist_loop_shot_`,
+`cmd_live_captions_help`, replay speeds, master mute, broadcast/record/ISO toggles) mutate real
+document/playback/output state; all other registered commands are accepted no-ops that still
+update `lastCommand`/`lastInvokedMs`. URI dispatch (`openstage://<command>` and
+`wirecast://<command>`) goes through the same preloaded registry; licence URI schemes are not
+handled (`openstage-license://` and `wirecast-license://` are unknown).
 
 ## Web GUI routes (GET)
 
@@ -240,16 +344,16 @@ localization files are embedded. Structural names below are compatibility identi
 - **Show Recordings dialog** — real recording history from `outputs.recordings` (path, start,
   stop, duration, active flag), marker manifests from `outputs.recordingMarkers`, and the
   written snapshot files with an `Open PNG` link through `/api/v1/media`.
-- **Preferences dialog (10 functional pages)** — `General` (edit `fixed_latency_ms`,
-  `snapshots_dir`, `auto_live_on_by_default`, `hide_unlicensed_features`), `Canvas`
+- **Preferences dialog (9 functional pages, OSS: no licensing page)** — `General` (edit
+  `fixed_latency_ms`, `snapshots_dir`, `auto_live_on_by_default`), `Canvas`
   (`canvas.width/height/fps` + presets), `Shot Display` (`shot_display` flags that change shot
-  numbers, layer number badges and compact Shot Bin spacing), `Licenses` (Apache-2.0 community
-  edition facts from `/api/v1/settings`), `Update` (version, "not configured" update source,
-  `Check for updates` button which re-reads `/api/v1/settings` and performs no network request),
-  `Shortcuts` (the active keyboard shortcut table), `Controllers` (built-in keyboard controller
-  mapping; MIDI/PTZ/USB listed as not connected), `Advanced` (diagnostics JSON with refresh/copy),
-  `Debug` (feed/poll counters, media and audio state, bounded event log) and `Private` (local
-  flags `remember_selection`, `highlight_borders`, `confirm_clear_playlist`).
+  numbers, layer number badges and compact Shot Bin spacing), `Update` (version, "not
+  configured" update source, `Check for updates` button which re-reads `/api/v1/settings` and
+  performs no network request), `Shortcuts` (the active keyboard shortcut table), `Controllers`
+  (built-in keyboard controller mapping; MIDI/PTZ/USB listed as not connected), `Advanced`
+  (diagnostics JSON with refresh/copy), `Debug` (feed/poll counters, media and audio state,
+  bounded event log) and `Private` (local flags `remember_selection`, `highlight_borders`,
+  `confirm_clear_playlist`).
 - **About dialog** — version, server address, session, document summary and feed state.
 - **Footer** — collapsible raw JSON viewer of `stats`, `latency`, `streaming`, `speedtest`,
   `outputs` and `settings`.
@@ -274,7 +378,21 @@ failure they return a `4xx`/`5xx` status with `{"error": "..."}` and leave state
 (`500` is only used for filesystem write failures such as an unwritable snapshots directory or
 recording marker path). Endpoints: `open`, `save`, `switch`, `auto-live`, `transition-speed`,
 `transition-slot`, `output`, `settings`, `playlist-add-shot`, `playlist-remove-shot`,
-`playlist-clear`.
+`playlist-clear`, `command`.
+
+### `POST /api/v1/actions/command`
+
+Body: `{"name": "<cmd_* identifier>"}`. Dispatches the name through the preloaded command
+registry exactly like `openstage://<name>` / `wirecast://<name>`. Success returns `200`:
+
+```json
+{ "executed": true, "registered": true, "command": "cmd_switch_go", "lastInvokedMs": 123 }
+```
+
+Unknown names return `404` with `{"error": "unknown command '<name>'", "executed": false,
+"registered": false, "command": "<name>"}`. Missing/empty/non-string `name` returns `400`.
+The registered commands and their mapped state effects are listed under
+[`GET /api/v1/commands`](#get-apiv1commands).
 
 ### `POST /api/v1/actions/open`
 
@@ -377,7 +495,7 @@ Any other value returns `400`.
 
 Partial settings update. Body: any non-empty subset of `fixed_latency_ms` (finite number ≥ 0),
 `snapshots_dir` (non-empty string), `auto_live_on_by_default` (bool),
-`hide_unlicensed_features` (bool), `canvas` (`width`/`height` 16–7680, `fps` 1–120),
+`canvas` (`width`/`height` 16–7680, `fps` 1–120),
 `shot_display` (`show_shot_numbers`, `show_layer_badges`, `compact_cards`), `private`
 (`remember_selection`, `highlight_borders`, `confirm_clear_playlist`). Unknown or read-only
 members (`http_port`) and wrong-typed/out-of-range values reject the whole patch with `400` and
@@ -422,12 +540,13 @@ unsatisfiable ranges (including any range on an empty file) return `416` with
 
 `GET /api/v1/settings` returns the live settings document for the running server. Top-level
 members are the same as the settings file, plus read-only information used by the Preferences
-pages: `version` (crate version), `license` (`"Apache-2.0"`), `edition` (`"community"`),
-`update_source` (`null` — no update source is configured and OpenStage performs no background
-network requests), `settings_file` (path when settings updates are persisted, otherwise `null`),
-`latency` (`{targetLatencyMs, audioDelayMs, maxStepMs, videoLeadsAudioMs}` from the live
-governor) and `documentPath` (loaded `.wcst` path or `null`). `POST` on this route returns
-`405` with `Allow: GET`; updates go through `POST /api/v1/actions/settings`.
+pages: `version` (crate version), `update_source` (`null` — no update source is configured and
+OpenStage performs no background network requests), `settings_file` (path when settings updates
+are persisted, otherwise `null`), `latency` (`{targetLatencyMs, audioDelayMs, maxStepMs,
+videoLeadsAudioMs}` from the live governor) and `documentPath` (loaded `.wcst` path or `null`).
+There are no product-licensing members (`license`, `edition`, `hide_unlicensed_features`) in
+the OSS schema. `POST` on this route returns `405` with `Allow: GET`; updates go through
+`POST /api/v1/actions/settings`.
 
 ## Settings file
 
@@ -441,7 +560,6 @@ or out-of-range members are rejected as an error (a missing file gives defaults;
 | `fixed_latency_ms` | number ≥ 0 | `100.0` | target latency fed to the latency governor |
 | `snapshots_dir` | non-empty string | `"snapshots"` | directory for still snapshots |
 | `auto_live_on_by_default` | boolean | `false` | enable AutoLive when a document is opened (applied by `openstage serve`'s `open` action) |
-| `hide_unlicensed_features` | boolean | `false` | hide features not licensed under OpenStage's own licence model |
 | `http_port` | integer 0–65535 \| null | `null` | optional default port for `openstage serve` (read-only at runtime) |
 | `canvas` | object | `{"width":1280,"height":720,"fps":30}` | default canvas geometry (snapshot slate aspect, GUI canvas prefs); width/height 16–7680, fps 1–120 |
 | `shot_display` | object | `{"show_shot_numbers":true,"show_layer_badges":true,"compact_cards":false}` | Shot Bin display defaults applied by the Web GUI |
@@ -452,7 +570,6 @@ or out-of-range members are rejected as an error (a missing file gives defaults;
   "fixed_latency_ms": 100.0,
   "snapshots_dir": "snapshots",
   "auto_live_on_by_default": false,
-  "hide_unlicensed_features": false,
   "http_port": null,
   "canvas": { "width": 1280, "height": 720, "fps": 30 },
   "shot_display": { "show_shot_numbers": true, "show_layer_badges": true, "compact_cards": false },

@@ -448,7 +448,7 @@ fn action_transition_slot(s: &mut Session, obj: &Map<String, Value>) -> (u16, Va
 
 /// `POST /api/v1/actions/settings` — partial settings update.
 /// Body: any subset of `fixed_latency_ms`, `snapshots_dir`,
-/// `auto_live_on_by_default`, `hide_unlicensed_features`, `canvas`,
+/// `auto_live_on_by_default`, `canvas`,
 /// `shot_display`, `private`. Validated as a whole; on error nothing changes.
 fn action_settings(s: &mut Session, obj: &Map<String, Value>) -> (u16, Value) {
     let patch = Value::Object(obj.clone());

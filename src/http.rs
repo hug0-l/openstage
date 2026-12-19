@@ -162,6 +162,7 @@ pub fn route(
         "/api/v1/state/outputs" => (200, state_outputs(&app.outputs)),
         "/api/v1/state/speedtest" => (200, state_speedtest(session_id, session_key, relay_endpoint)),
         "/api/v1/stats.json" => (200, stats_json(doc, &default_playlists())),
+        "/api/v1/stats/legend.json" => (200, crate::stats::legend_json(&app.outputs)),
         _ => (404, json!({"error": "not found"})),
     }
 }

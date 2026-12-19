@@ -63,8 +63,6 @@ pub struct Settings {
     pub snapshots_dir: String,
     /// Enable AutoLive when a new document is opened.
     pub auto_live_on_by_default: bool,
-    /// Hide UI entry points that require a licence in OpenStage's own licence model.
-    pub hide_unlicensed_features: bool,
     /// Optional default port for `openstage serve`; `None` = no default configured.
     pub http_port: Option<u16>,
     /// Default canvas geometry (snapshot slate aspect + GUI defaults).
@@ -81,7 +79,6 @@ impl Default for Settings {
             fixed_latency_ms: 100.0,
             snapshots_dir: DEFAULT_SNAPSHOTS_DIR.to_string(),
             auto_live_on_by_default: false,
-            hide_unlicensed_features: false,
             http_port: None,
             canvas: CanvasPrefs::default(),
             shot_display: ShotDisplayPrefs::default(),
@@ -224,7 +221,6 @@ impl Settings {
             "fixed_latency_ms": self.fixed_latency_ms,
             "snapshots_dir": self.snapshots_dir,
             "auto_live_on_by_default": self.auto_live_on_by_default,
-            "hide_unlicensed_features": self.hide_unlicensed_features,
             "http_port": self.http_port,
             "canvas": {
                 "width": self.canvas.width, "height": self.canvas.height, "fps": self.canvas.fps,
@@ -252,7 +248,6 @@ impl Settings {
             fixed_latency_ms: parse_f64(v, "fixed_latency_ms")?,
             snapshots_dir: parse_string(v, "snapshots_dir", &d.snapshots_dir)?,
             auto_live_on_by_default: parse_bool(v, "auto_live_on_by_default", d.auto_live_on_by_default)?,
-            hide_unlicensed_features: parse_bool(v, "hide_unlicensed_features", d.hide_unlicensed_features)?,
             http_port: parse_port(v, "http_port")?,
             canvas: parse_canvas(v)?,
             shot_display: parse_shot_display(v)?,
@@ -307,10 +302,6 @@ impl Settings {
                 }
                 "auto_live_on_by_default" => {
                     next.auto_live_on_by_default = boolean(value, "auto_live_on_by_default")?;
-                    applied.push(key.clone());
-                }
-                "hide_unlicensed_features" => {
-                    next.hide_unlicensed_features = boolean(value, "hide_unlicensed_features")?;
                     applied.push(key.clone());
                 }
                 "canvas" | "shot_display" | "private" => {
@@ -407,10 +398,14 @@ mod tests {
         assert_eq!(s.fixed_latency_ms, 100.0);
         assert_eq!(s.snapshots_dir, DEFAULT_SNAPSHOTS_DIR);
         assert!(!s.auto_live_on_by_default);
-        assert!(!s.hide_unlicensed_features);
         assert_eq!(s.http_port, None);
         // defaults round-trip through JSON
         assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
+        // no product-licensing fields remain in the settings schema
+        let settings_json = s.to_json();
+        let mut keys: Vec<&str> = settings_json.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["auto_live_on_by_default", "canvas", "fixed_latency_ms", "http_port", "private", "shot_display", "snapshots_dir"]);
         // empty object = defaults
         assert_eq!(Settings::from_json(&json!({})).unwrap(), s);
     }
@@ -423,7 +418,6 @@ mod tests {
             fixed_latency_ms: 250.5,
             snapshots_dir: "D:/captures/snaps".into(),
             auto_live_on_by_default: true,
-            hide_unlicensed_features: true,
             http_port: Some(8789),
             canvas: CanvasPrefs { width: 1920, height: 1080, fps: 60 },
             shot_display: ShotDisplayPrefs { show_shot_numbers: false, show_layer_badges: true, compact_cards: true },
@@ -469,7 +463,7 @@ mod tests {
             json!({}), json!([]), json!({"nope": 1}), json!({"http_port": 8789}),
             json!({"fixed_latency_ms": -1}), json!({"fixed_latency_ms": "fast"}),
             json!({"snapshots_dir": "  "}), json!({"auto_live_on_by_default": 1}),
-            json!({"hide_unlicensed_features": "yes"}),
+            json!({"hide_unlicensed_features": true}), json!({"license": "x"}),
             json!({"canvas": {"width": 8}}), json!({"canvas": {"height": 99999}}),
             json!({"canvas": {"fps": 0}}), json!({"canvas": {"depth": 8}}),
             json!({"canvas": 720}), json!({"canvas": {}}),

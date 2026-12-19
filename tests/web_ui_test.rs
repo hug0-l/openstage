@@ -383,22 +383,22 @@ fn web_gui_follows_main_window_structure() {
     assert!(js.contains("select-destination") && js.contains("start-broadcast") && js.contains("stop-broadcast"));
     assert!(js.contains("toggle-record") && js.contains("iso-toggle") && js.contains("function renderRecordings"));
 
-    // --- Preferences: 10 functional pages, no placeholder pane ---
+    // --- Preferences: 9 functional pages, no placeholder pane, no licensing page ---
     assert!(html.contains("id=\"preferences-dialog\""));
-    for page in ["General", "Canvas", "Shot Display", "Licenses", "Update", "Shortcuts", "Controllers", "Advanced", "Debug", "Private"] {
+    for page in ["General", "Canvas", "Shot Display", "Update", "Shortcuts", "Controllers", "Advanced", "Debug", "Private"] {
         assert!(html.contains(&format!(">{page}</button>")), "preferences page {page} missing");
     }
-    assert_eq!(html.matches("data-prefs-page=\"").count(), 10, "ten preference page buttons");
-    assert_eq!(html.matches("data-prefs-pane=\"").count(), 10, "ten preference panes");
-    for pane in ["general", "canvas", "shot-display", "licenses", "update", "shortcuts", "controllers", "advanced", "debug", "private"] {
+    assert_eq!(html.matches("data-prefs-page=\"").count(), 9, "nine preference page buttons");
+    assert_eq!(html.matches("data-prefs-pane=\"").count(), 9, "nine preference panes");
+    for pane in ["general", "canvas", "shot-display", "update", "shortcuts", "controllers", "advanced", "debug", "private"] {
         assert!(html.contains(&format!("data-prefs-pane=\"{pane}\"")), "missing prefs pane {pane}");
     }
     for needle in [
         "id=\"pref-general-form\"", "id=\"pref-input-latency\"", "id=\"pref-input-snapshots\"",
-        "id=\"pref-input-autolive-open\"", "id=\"pref-input-hide-unlicensed\"",
+        "id=\"pref-input-autolive-open\"",
         "id=\"pref-canvas-form\"", "id=\"pref-input-canvas-w\"", "id=\"pref-input-canvas-h\"", "id=\"pref-input-canvas-fps\"",
         "data-canvas-preset=\"1280x720\"", "id=\"pref-display-form\"", "id=\"pref-input-show-ids\"",
-        "id=\"pref-input-show-layer-num\"", "id=\"pref-input-compact\"", "id=\"pref-license\"", "id=\"pref-edition\"",
+        "id=\"pref-input-show-layer-num\"", "id=\"pref-input-compact\"",
         "id=\"pref-update-version\"", "id=\"pref-update-source\"", "id=\"pref-check-update\"", "id=\"pref-shortcuts\"",
         "id=\"pref-controllers\"", "id=\"pref-advanced-json\"", "id=\"pref-debug-meta\"", "id=\"pref-debug-log\"",
         "id=\"pref-private-form\"", "id=\"pref-input-remember-selection\"", "id=\"pref-input-highlight-borders\"",
@@ -407,6 +407,13 @@ fn web_gui_follows_main_window_structure() {
         assert!(html.contains(needle), "preferences dialog missing {needle}");
     }
     assert!(html.contains("id=\"about-dialog\"") && html.contains("About OpenStage") && html.contains("id=\"about-version\""));
+    // OSS build: no product-licensing UI, labels or settings remain anywhere in the Web GUI.
+    for (name, text) in [("index.html", html.as_str()), ("app.js", js.as_str()), ("style.css", css.as_str())] {
+        let lower = text.to_ascii_lowercase();
+        for needle in ["licen", "unlicensed", "edition", "pref-license", "hide_unlicensed_features"] {
+            assert!(!lower.contains(needle), "{name} still contains licensing UI/content {needle:?}");
+        }
+    }
 
     // --- JS hooks + CSS hooks ---
     assert!(js.contains("/api/v1/actions/") && js.contains("setInterval(poll, POLL_MS)"));
@@ -979,14 +986,15 @@ fn settings_get_post_validate_and_apply_live() {
     assert_eq!(s["fixed_latency_ms"], 100.0);
     assert_eq!(s["snapshots_dir"], "snapshots");
     assert_eq!(s["auto_live_on_by_default"], false);
-    assert_eq!(s["hide_unlicensed_features"], false);
     assert_eq!(s["http_port"], Value::Null);
     assert_eq!(s["canvas"], json!({"width": 1280, "height": 720, "fps": 30}));
     assert_eq!(s["shot_display"], json!({"show_shot_numbers": true, "show_layer_badges": true, "compact_cards": false}));
     assert_eq!(s["private"], json!({"remember_selection": false, "highlight_borders": false, "confirm_clear_playlist": true}));
     assert_eq!(s["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(s["license"], "Apache-2.0");
-    assert_eq!(s["edition"], "community");
+    // No product-licensing metadata in the OSS settings/HTTP schema.
+    for key in ["license", "licence", "edition", "hide_unlicensed_features"] {
+        assert!(s.get(key).is_none(), "settings schema must not expose {key}");
+    }
     assert_eq!(s["update_source"], Value::Null);
     assert_eq!(s["settings_file"], Value::Null);
     assert_eq!(s["latency"]["targetLatencyMs"], 100.0);
@@ -998,21 +1006,20 @@ fn settings_get_post_validate_and_apply_live() {
     assert_eq!(status, 405);
     assert!(head.to_ascii_lowercase().contains("allow: get"));
 
-    // Partial update applies live: governor target, snapshot dir, AutoLive-on-open, hide flag.
+    // Partial update applies live: governor target, snapshot dir, AutoLive-on-open.
     let dir = TempDir::new("settings_snaps");
     let snaps = dir.str_path("shots-here");
     let (status, v) = post_json(port, "/api/v1/actions/settings", &json!({
         "fixed_latency_ms": 240.5,
         "snapshots_dir": snaps,
-        "auto_live_on_by_default": true,
-        "hide_unlicensed_features": true
+        "auto_live_on_by_default": true
     }));
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["ok"], true);
     assert_eq!(v["action"], "settings");
     let mut applied: Vec<String> = v["applied"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
     applied.sort();
-    assert_eq!(applied, vec!["auto_live_on_by_default", "fixed_latency_ms", "hide_unlicensed_features", "snapshots_dir"]);
+    assert_eq!(applied, vec!["auto_live_on_by_default", "fixed_latency_ms", "snapshots_dir"]);
     assert_eq!(v["settings"]["fixed_latency_ms"], 240.5);
 
     // Governor target updated live.
@@ -1023,7 +1030,6 @@ fn settings_get_post_validate_and_apply_live() {
     assert_eq!(s["fixed_latency_ms"], 240.5);
     assert_eq!(s["snapshots_dir"], snaps);
     assert_eq!(s["auto_live_on_by_default"], true);
-    assert_eq!(s["hide_unlicensed_features"], true);
     assert_eq!(s["latency"]["targetLatencyMs"], 240.5);
 
     // auto_live_on_by_default is applied to documents loaded through open.
@@ -1060,7 +1066,8 @@ fn settings_get_post_validate_and_apply_live() {
         json!({}), json!({"unknown_key": 1}), json!({"http_port": 8789}),
         json!({"fixed_latency_ms": -5}), json!({"fixed_latency_ms": "fast"}),
         json!({"snapshots_dir": ""}), json!({"snapshots_dir": 7}),
-        json!({"auto_live_on_by_default": 1}), json!({"hide_unlicensed_features": "yes"}),
+        json!({"auto_live_on_by_default": 1}), json!({"hide_unlicensed_features": true}),
+        json!({"license": "x"}), json!({"edition": "community"}),
         json!({"canvas": {"width": 8}}), json!({"canvas": {"fps": 500}}), json!({"canvas": {"depth": 8}}),
         json!({"canvas": "1920x1080"}), json!({"shot_display": {"compact_cards": "y"}}),
         json!({"private": {"flag": true}}), json!({"fixed_latency_ms": 10, "canvas": {"width": 0}}),
@@ -1072,8 +1079,11 @@ fn settings_get_post_validate_and_apply_live() {
     }
     let (_, _, body) = get(port, "/api/v1/settings");
     let after = json_body(&body);
-    for key in ["fixed_latency_ms", "snapshots_dir", "auto_live_on_by_default", "hide_unlicensed_features", "canvas", "shot_display", "private"] {
+    for key in ["fixed_latency_ms", "snapshots_dir", "auto_live_on_by_default", "canvas", "shot_display", "private"] {
         assert_eq!(after[key], before[key], "settings.{key} must be unchanged after rejected patches");
+    }
+    for key in ["license", "edition", "hide_unlicensed_features"] {
+        assert!(after.get(key).is_none(), "settings must not gain licensing field {key}");
     }
     let (_, _, body) = get(port, "/api/v1/state/latency");
     assert_eq!(json_body(&body)["targetLatencyMs"], 240.5);

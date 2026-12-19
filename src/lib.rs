@@ -1,6 +1,8 @@
 //! OpenStage core: clean-room reimplementation of the Wirecast-class live production engine.
 pub mod actions;
 pub mod automation;
+pub mod commands;
+pub mod commands_list;
 pub mod descriptor;
 pub mod document;
 pub mod http;
@@ -11,6 +13,7 @@ pub mod playlists;
 pub mod presets;
 pub mod settings;
 pub mod snapshot;
+pub mod stats;
 pub mod tasks;
 pub mod transition;
 pub mod ui;
@@ -32,7 +35,17 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     h
 }
 
-type Handler = Box<dyn FnMut() + Send>;
+/// Runtime context handed to context-aware command handlers.  Core commands use it
+/// to mutate the open document, playback state and output state; plain commands
+/// registered with [`CommandRegistry::register`] ignore it.
+pub struct CommandContext<'a> {
+    pub doc: Option<&'a mut crate::document::Document>,
+    pub playback: &'a mut crate::commands::PlaybackState,
+    pub outputs: &'a mut crate::outputs::OutputState,
+    pub now_ms: u64,
+}
+
+type Handler = Box<dyn FnMut(&mut CommandContext<'_>) + Send>;
 
 enum Slot {
     Empty,
@@ -40,7 +53,8 @@ enum Slot {
 }
 
 /// Open-addressed command-name -> handler table (linear probing, power-of-two capacity,
-/// load factor <= 0.5).  `register` replaces an existing handler with the same name.
+/// load factor <= 0.5).  `register` / `register_with` replace an existing handler with
+/// the same name.
 pub struct CommandRegistry {
     slots: Vec<Slot>,
     len: usize,
@@ -84,7 +98,16 @@ impl CommandRegistry {
         self.slots = new_slots;
     }
 
-    pub fn register(&mut self, name: impl Into<String>, handler: impl FnMut() + Send + 'static) {
+    pub fn register(&mut self, name: impl Into<String>, mut handler: impl FnMut() + Send + 'static) {
+        self.register_with(name, move |_ctx| handler());
+    }
+
+    /// Register a handler that can act on the runtime [`CommandContext`].
+    pub fn register_with(
+        &mut self,
+        name: impl Into<String>,
+        handler: impl FnMut(&mut CommandContext<'_>) + Send + 'static,
+    ) {
         let name = name.into();
         let hash = fnv1a64(name.as_bytes());
         if let Some(idx) = self.find_slot(hash, &name) {
@@ -103,12 +126,40 @@ impl CommandRegistry {
         self.len += 1;
     }
 
+    /// `true` when `name` is registered.
+    pub fn contains(&self, name: &str) -> bool {
+        self.find_slot(fnv1a64(name.as_bytes()), name).is_some()
+    }
+
+    /// Registered names in sorted order.
+    pub fn names(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .slots
+            .iter()
+            .filter_map(|slot| match slot {
+                Slot::Occupied(_, name, _) => Some(name.clone()),
+                Slot::Empty => None,
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Trigger `name` with a scratch context (for callers without server state).
     pub fn trigger(&mut self, name: &str) -> bool {
+        let mut playback = crate::commands::PlaybackState::default();
+        let mut outputs = crate::outputs::OutputState::new();
+        let mut ctx = CommandContext { doc: None, playback: &mut playback, outputs: &mut outputs, now_ms: 0 };
+        self.trigger_with(name, &mut ctx)
+    }
+
+    /// Trigger `name` against a live runtime context.  Returns `false` for unknown names.
+    pub fn trigger_with(&mut self, name: &str, ctx: &mut CommandContext<'_>) -> bool {
         let hash = fnv1a64(name.as_bytes());
         match self.find_slot(hash, name) {
             Some(idx) => {
                 if let Slot::Occupied(_, _, handler) = &mut self.slots[idx] {
-                    handler();
+                    handler(ctx);
                 }
                 true
             }
