@@ -110,6 +110,8 @@ pub struct ServerState {
     pub av_sync: crate::av_sync::LatencyGovernorState,
     /// Recovered transition bank (`/api/v1/transition-bank`).
     pub transition_bank: crate::transition_bank::TransitionBank,
+    /// Multistream destination controller (`/api/v1/multistream`).
+    pub multistream: crate::multistream::MultistreamController,
     /// When set, settings updates are persisted to this JSON file.
     settings_path: Option<PathBuf>,
     started: Instant,
@@ -138,6 +140,7 @@ impl ServerState {
             meters: vec![crate::audio_meter::AudioMeter::default()],
             av_sync: crate::av_sync::LatencyGovernorState::new(),
             transition_bank: crate::transition_bank::TransitionBank::default(),
+            multistream: crate::multistream::MultistreamController::new(Default::default()),
             settings_path,
             started: Instant::now(),
         };
@@ -388,6 +391,19 @@ impl ServerState {
             }
             return (405, json!({ "error": "method not allowed" }));
         }
+        if clean == "/api/v1/multistream" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (
+                    200,
+                    json!({
+                        "keys": crate::multistream::API_KEYS.to_vec(),
+                        "licenseLimits": crate::multistream::LICENSE_LIMITS.to_vec(),
+                        "state": self.multistream.to_json(),
+                    }),
+                );
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
         if clean == "/api/v1/pm/commands" {
             if !method.eq_ignore_ascii_case("GET") {
                 return (405, json!({ "error": "method not allowed" }));
@@ -418,6 +434,75 @@ impl ServerState {
             self.config.streaming,
             self.config.relay_endpoint.as_deref(),
         )
+    }
+
+    fn post_multistream(&mut self, body: &[u8]) -> (u16, Value) {
+        let v: Value = if body.iter().all(|b| b.is_ascii_whitespace()) {
+            json!({})
+        } else {
+            match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+            }
+        };
+        let Some(o) = v.as_object() else {
+            return (400, json!({ "error": "body must be a JSON object" }));
+        };
+        let action = o.get("action").and_then(Value::as_str).unwrap_or("");
+        let result = match action {
+            "create_session" => {
+                let Some(session) = o.get("session_id").and_then(Value::as_str) else {
+                    return (400, json!({ "error": "session_id is required" }));
+                };
+                let region = o.get("region").and_then(Value::as_str).unwrap_or("default");
+                let url = o.get("url").and_then(Value::as_str).unwrap_or("");
+                self.multistream.create_session(session, region, url).map(|_| json!({}))
+            }
+            "add_destination" => {
+                let Some(id) = o.get("destination_id").and_then(Value::as_str) else {
+                    return (400, json!({ "error": "destination_id is required" }));
+                };
+                let url = o.get("rtmp_url").and_then(Value::as_str).unwrap_or("");
+                let key = o.get("rtmp_key").and_then(Value::as_str).unwrap_or("");
+                self.multistream.add_destination(id, url, key).map(|_| json!({}))
+            }
+            "start" => self.multistream.start().map(|_| json!({})),
+            "check" => Ok(json!({ "events": self.multistream.check_destinations() })),
+            "fail" => {
+                let Some(id) = o.get("destination_id").and_then(Value::as_str) else {
+                    return (400, json!({ "error": "destination_id is required" }));
+                };
+                let error = o.get("error").and_then(Value::as_str).unwrap_or("connection failed");
+                self.multistream.destination_failed(id, error);
+                Ok(json!({}))
+            }
+            "delete" => {
+                self.multistream.delete_session();
+                Ok(json!({}))
+            }
+            "set_limits" => {
+                let l = &mut self.multistream.limits;
+                if let Some(n) = o.get("max_active_sessions").and_then(Value::as_u64) { l.max_active_sessions = n as u32; }
+                if let Some(n) = o.get("max_active_destinations").and_then(Value::as_u64) { l.max_active_destinations = n as u32; }
+                if let Some(n) = o.get("max_input_bitrate_kbps").and_then(Value::as_u64) { l.max_input_bitrate_kbps = n as u32; }
+                if let Some(n) = o.get("max_session_duration_minutes").and_then(Value::as_u64) { l.max_session_duration_minutes = n as u32; }
+                if let Some(n) = o.get("max_outputs").and_then(Value::as_u64) { l.max_outputs = n as u32; }
+                Ok(json!({}))
+            }
+            other => Err(format!("unknown multistream action '{other}'")),
+        };
+        match result {
+            Ok(extra) => {
+                let mut out = json!({ "ok": true, "state": self.multistream.to_json() });
+                if let (Some(obj), Some(extra_obj)) = (out.as_object_mut(), extra.as_object()) {
+                    for (k, v) in extra_obj {
+                        obj.insert(k.clone(), v.clone());
+                    }
+                }
+                (200, out)
+            }
+            Err(e) => (400, json!({ "error": e })),
+        }
     }
 
     /// `GET /api/v1/audio/meters` — current per-channel meter ballistics state.
@@ -684,6 +769,9 @@ impl ServerState {
             };
             return (200, crate::pm_rpc::dispatch(&parsed));
         }
+        if clean == "/api/v1/multistream" {
+            return self.post_multistream(body);
+        }
         if clean == "/api/v1/stinger/render" {
             let parsed: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
@@ -927,6 +1015,7 @@ impl ServerState {
                         | "/api/v1/av-sync"
                         | "/api/v1/transition-bank"
                         | "/api/v1/pm/rpc"
+                        | "/api/v1/multistream"
                         | "/api/v1/stinger/render"
                 );
                 if study_route || actions::is_action_path(clean) {

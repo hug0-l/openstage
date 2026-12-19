@@ -128,6 +128,48 @@ fn error_reply(unique_id: &serde_json::Value, code: i64, message: String) -> ser
     })
 }
 
+fn shared_queues() -> &'static std::sync::Mutex<std::collections::HashMap<String, crate::shm_queue::SharedQueue>> {
+    static QUEUES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, crate::shm_queue::SharedQueue>>> =
+        std::sync::OnceLock::new();
+    QUEUES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Handle `<token>::start_queue` / `<token>::delete_memory` control commands by
+/// creating or dropping an in-memory named shared queue and returning its
+/// `memoryBase` resource name.
+fn shared_queue_control(unique_id: &serde_json::Value, command: &str) -> Option<serde_json::Value> {
+    let (token, action) = match command.rsplit_once("::") {
+        Some((token, action @ ("start_queue" | "delete_memory"))) => (token, action),
+        _ => return None,
+    };
+    if token.is_empty() {
+        return None;
+    }
+    let mut guard = shared_queues().lock().unwrap_or_else(|e| e.into_inner());
+    match action {
+        "start_queue" => {
+            guard
+                .entry(token.to_string())
+                .or_insert_with(|| crate::shm_queue::SharedQueue::create(token, token, 64));
+            let resource = crate::shm_queue::queue_resource_name(token);
+            Some(serde_json::json!({
+                "pm::unique_id": unique_id,
+                "pm::command": command,
+                "memoryBase": resource,
+                "queue": { "token": token, "capacity": 64 },
+            }))
+        }
+        _ => {
+            let removed = guard.remove(token).is_some();
+            Some(serde_json::json!({
+                "pm::unique_id": unique_id,
+                "pm::command": command,
+                "deleted": removed,
+            }))
+        }
+    }
+}
+
 /// Handle one request value according to the recovered dispatch rules.
 pub fn dispatch(request: &serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
@@ -139,6 +181,9 @@ pub fn dispatch(request: &serde_json::Value) -> serde_json::Value {
     let payload = request.get("pm::request").cloned().unwrap_or(Value::Null);
     if command.is_empty() {
         return error_reply(&unique_id, -3, "No command : ".to_string());
+    }
+    if let Some(reply) = shared_queue_control(&unique_id, command) {
+        return reply;
     }
     if command == "pm::ping" {
         return serde_json::json!({ "pm::unique_id": unique_id });
@@ -258,6 +303,14 @@ mod tests {
         let unknown = dispatch(&json!({"pm::unique_id": 11, "pm::command": "pm::tsrc::nope"}));
         assert_eq!(unknown["pm::error"]["code"], -2);
         assert_eq!(unknown["pm::error"]["message"], "No handler for cmd 'pm::tsrc::nope'");
+        // Shared-memory queue control commands.
+        let started = dispatch(&json!({"pm::unique_id": 12, "pm::command": "tokA::start_queue"}));
+        assert_eq!(started["memoryBase"], "tokA.net.telestream.pm");
+        assert_eq!(started["queue"]["capacity"], 64);
+        let deleted = dispatch(&json!({"pm::unique_id": 13, "pm::command": "tokA::delete_memory"}));
+        assert_eq!(deleted["deleted"], true);
+        let again = dispatch(&json!({"pm::unique_id": 14, "pm::command": "tokA::delete_memory"}));
+        assert_eq!(again["deleted"], false);
     }
 
     #[test]
