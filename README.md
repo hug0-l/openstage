@@ -85,7 +85,10 @@ Capacity admission mirrors OpenSight: CPU limit 70%, GPU limit 85% (when measura
 reserve 512 MB, total jobs `clamp(logical_cpus/4, 1, 4)`, per-hardware-encoder sessions 2, thread
 budget from the CPU limit, queue timeout 30 s (`OC_HWACCEL_*` overrides). Over-capacity requests
 return HTTP 429 with a `capacity:` error; excessive thread requests are rejected immediately.
-ffmpeg receives `-threads`/`-filter_threads` and runs at Windows below-normal priority.
+ffmpeg receives `-threads`/`-filter_threads`/`-filter_complex_threads` and runs at Windows
+below-normal priority. On Windows active jobs/threads are coordinated across product processes
+through a named shared-memory table + mutex (`capacity.scope = "system-shared"`, dead PIDs cleaned);
+explicit `encoder` is strict and `device` is NVENC numeric index or `any`.
 
 ## License
 OpenStage source code is licensed under the Apache License 2.0 (see `LICENSE`). This is the
