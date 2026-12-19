@@ -63,14 +63,45 @@ application.
 - [x] program compositor wired to output actions (`configure-program`, renders on
   `start-broadcast`/`toggle-record` with configured inputs; `GET /api/v1/program`) and Web GUI
   Studio Tools dialog (program/stinger render, multistream, audio analysis/meters)
-- [x] multistream optional std HTTP transport (`set_base_url`; offline state machine unchanged) and
-  `multistream.json` persistence
+- [x] multistream optional HTTP(S) transport (`set_base_url`; `http://` and `https://` with real
+  TLS certificate/hostname verification; offline state machine unchanged) and `multistream.json`
+  persistence
 - [ ] task-worker sources (process + shared-memory queues), audio latency governor closed loop
 - [x] outputs / recording state model (`src/outputs.rs`: independent broadcast, record-to-disk,
   archive, ISO, real PNG snapshot files + recording history with explicit ms timestamps,
   single-active multistream destination, JSON export; WC-M-23/WC-M-24)
 - [ ] output media pipeline (encoders); destination metadata, removal, encoder preset catalog and
   keying panel are wired to `OutputState` / `ProgramConfig` / the Web GUI
+
+## Outbound HTTPS/TLS and webhooks
+
+Outbound HTTP requests use a shared client (`src/outbound.rs`, `ureq` + `rustls`) with real
+X.509 certificate-chain and hostname verification. `https://` is verified against the Mozilla
+public roots compiled into `webpki-roots`; `OCSTAGE_TLS_CA_FILE=<pem>` adds one or more private
+CA certificates to the trust store for local/lab endpoints (read per request; unreadable files,
+invalid PEM and files with no certificate are clear errors). Only `http://` and `https://` are
+accepted; userinfo, invalid ports, fragments, whitespace/control characters and oversized URLs
+are rejected. Redirects are never followed and no proxy is used.
+
+- **Multistream controller transport**: `POST /api/v1/multistream` `set_base_url` accepts
+  `http://` and `https://` (bare `host:port` defaults to `http://`). Create/add/start/stop/delete
+  requests are sent over the selected scheme; non-2xx, connection and TLS errors return `502`
+  with an `error` starting `multistream transport:` (TLS trust failures and hostname mismatches
+  are named explicitly) and leave local controller state unchanged. Timeout 5 s, response body
+  cap 10 MiB.
+- **Webhook test delivery**: `POST /api/v1/webhooks/test` with
+  `{"url":"https://host/hook","event":"optional.event","payload":{...}}` sends one JSON `POST`
+  (`{event, service:"openstage", timestampMs, payload}`; `Content-Type: application/json`,
+  `X-OpenStage-Event`). `200` returns `delivered: true` plus upstream status, content type,
+  response headers/body and duration; `502` returns `delivered: false` with the same metadata and
+  `error` for redirects (3xx, not followed), non-2xx statuses, and DNS/TCP/TLS/timeout failures;
+  `400` is returned for invalid JSON/input. Limits: 10 s total timeout, 32 KiB serialized request
+  envelope, 64 KiB retained response body, no redirects, no retries, no persistence,
+  event names 1..=128 chars from `A-Z a-z 0-9 . _ : / -`. `GET /api/v1/webhooks` returns the
+  capability document. The URL is passed directly to the HTTP client (never a shell), and the
+  endpoint follows the same loopback-only local API contract as every other route (no additional
+  authentication); it is intended for local automation/testing, not as a public webhook proxy.
+  Full details are in `docs/http-api.md`.
 
 ## Hardware acceleration
 
@@ -224,4 +255,6 @@ explicit `encoder` is strict and `device` is NVENC numeric index or `any`.
 ## License
 OpenStage source code is licensed under the Apache License 2.0 (see `LICENSE`). This is the
 project's open-source license; the application itself has no product licensing or activation
-features.
+features. Third-party crates from `Cargo.lock` are permissively licensed (MIT, Apache-2.0, ISC,
+BSD-3-Clause, Unlicense, CDLA-Permissive-2.0, Unicode-3.0) and documented with exact versions,
+usage and full license texts in `THIRD_PARTY_NOTICES.md` and `licenses/`.

@@ -11,3 +11,13 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json = "1"
+# HTTP client with rustls (no default aws-lc provider; the ring provider is
+# configured explicitly in `src/outbound.rs`).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# Mozilla root certificates as DER, used when extra private CA roots are added.
+webpki-root-certs = "1.0"
+
+[dev-dependencies]
+# Loopback TLS test certificates (dev-only).
+rcgen = "0.14"

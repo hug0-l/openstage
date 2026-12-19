@@ -1,0 +1,5 @@
+The asn1-rs-impl 0.2.0 crate package on crates.io declares
+`license = "MIT/Apache-2.0"` in its Cargo.toml but does not ship a
+license file. The canonical MIT and Apache-2.0 texts reproduced here
+are the standard texts used by the same license declaration in the
+other crates of this dependency tree.

@@ -706,24 +706,108 @@ via `POST /api/v1/actions/open` restores the bank exposed by `GET /api/v1/transi
   `programRender: { ok: false, error }` and leaves the output state unchanged.
 - Stopping broadcast/recording does not render.
 
-## Multistream optional HTTP transport and persistence (2026-12-19)
+## Multistream HTTP(S) transport and persistence (2026-12-19)
 
 `POST /api/v1/multistream` actions: `set_base_url` (`base_url`; bare `host:port`
-values receive the `http://` scheme, other schemes are rejected), `create_session`,
+values receive the `http://` scheme; `http://` and `https://` are supported, other
+schemes, missing hosts, userinfo and whitespace are rejected), `create_session`,
 `add_destination`, `start`, `stop`, `check`, `fail`, `delete`, `set_limits`.
 
 - With no base URL the controller stays offline (local state machine, response
   `transport: "offline"`).
-- With a base URL the std `TcpStream` HTTP/1.1 client sends `PUT /session/{id}`,
-  `POST /session/{id}/destination`, `POST /session/{id}/start`,
-  `POST /session/{id}/stop` and `DELETE /session/{id}`; non-2xx or connection errors
-  return `502` with `error` starting `multistream transport:` and leave the local
-  state machine unchanged. Exchanges are listed in `state.transportLog`.
-- State JSON now includes `baseUrl`, `transport` (`http` | `offline`) and
-  `transportLog`.
+- With a base URL the outbound HTTP(S) client (`src/outbound.rs`, `ureq` + `rustls`)
+  sends `PUT /session/{id}`, `POST /session/{id}/destination`, `POST /session/{id}/start`,
+  `POST /session/{id}/stop` and `DELETE /session/{id}`. `http://` works as before;
+  `https://` performs real TLS certificate-chain and hostname verification against the
+  Mozilla public roots (compiled-in `webpki-roots`). For local/lab endpoints signed by a
+  private CA, set `OCSTAGE_TLS_CA_FILE` to a PEM file containing the CA certificate(s);
+  those are trusted **in addition** to the public roots. The variable is read per request;
+  an unreadable file, invalid PEM, or a file without a certificate is reported as
+  `multistream transport: TLS CA file ...` without connecting.
+- TLS failures are returned as clear errors prefixed `multistream transport:`, e.g.
+  `TLS certificate verification failed for 'host': unknown certificate issuer (...)`
+  or `TLS certificate verification failed: hostname mismatch (certificate is not valid
+  for 'host')`. Redirects are not followed; non-2xx or connection/TLS errors return
+  `502` with `error` starting `multistream transport:` and leave the local state machine
+  unchanged. Request timeout is 5 seconds total; response bodies are capped at 10 MiB;
+  chunked response bodies are decoded by the client. Exchanges are listed in
+  `state.transportLog`.
+- State JSON includes `baseUrl`, `transport` (`http` for both HTTP and HTTPS |
+  `offline`) and `transportLog`.
 - When a settings path is configured (or `OPENSTAGE_MULTISTREAM_PATH` is set),
   controller state is persisted as `multistream.json` next to the settings file and
   reloaded by a fresh server state.
+
+## Outbound HTTPS/TLS and webhooks (2026-12-19)
+
+### TLS trust configuration
+
+All outbound HTTP(S) requests (multistream controller transport and webhook delivery)
+share `src/outbound.rs`:
+
+- `https://` uses `rustls` with real X.509 chain and hostname verification (ring crypto
+  provider). The default trust store is the Mozilla public root set (`webpki-roots`).
+- `OCSTAGE_TLS_CA_FILE=<path>` names a PEM file with one or more extra CA certificates
+  that are trusted in addition to the public roots. Intended for local or lab endpoints
+  signed by a private CA; invalid/unreadable files are explicit errors.
+- Redirects are never followed, no proxy is used, and URL userinfo
+  (`https://user:pass@host`) is rejected.
+- Supported schemes are `http://` and `https://` only. Other schemes, missing hosts,
+  invalid ports and whitespace/control characters are rejected with `invalid URL` /
+  `unsupported URL scheme` errors.
+
+### `POST /api/v1/webhooks/test`
+
+Delivers one JSON webhook `POST` to a caller-supplied `http://` or `https://` URL and
+returns delivery metadata. The URL is passed directly to the HTTP client and is never
+interpolated into a shell command.
+
+Request body (JSON object):
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `url` | yes | `http://` or `https://` URL. Other schemes, userinfo, whitespace, control characters, fragments and URLs over 2048 bytes are rejected. |
+| `event` | no | Event name, default `webhook.test`; 1..=128 characters from `A-Z a-z 0-9 . _ : / -`. Sent as `X-OpenStage-Event` and inside the envelope. |
+| `payload` | no | Any JSON value forwarded inside the envelope (`{}` when omitted). Serialized envelope limit: 32 KiB. |
+
+Envelope sent to the endpoint (`POST`, `Content-Type: application/json`,
+`Accept: application/json`, `X-OpenStage-Event: <event>`):
+
+```json
+{
+  "event": "webhook.test",
+  "service": "openstage",
+  "timestampMs": 1766100000000,
+  "payload": {}
+}
+```
+
+Response:
+
+- `200`: endpoint answered 2xx. Body: `{ "ok": true, "delivered": true, "url": "...",
+  "event": "...", "status": 200, "contentType": "...", "responseHeaders": { "<lower-case
+  name>": "value" }, "responseBody": "...", "error": null, "durationMs": 12,
+  "redirectsFollowed": false }`.
+- `502`: redirect (3xx, never followed), non-2xx status, or DNS/TCP/TLS/timeout failure.
+  Same JSON shape with `"ok": false, "delivered": false`; `status` is the upstream HTTP
+  status when a response was received (otherwise `null`), response headers/body are
+  included when available, and `error` describes the failure (including TLS
+  trust/hostname errors).
+- `400`: invalid JSON, non-object body, missing/non-string `url`, non-string `event`,
+  invalid URL/event/oversized payload, or an invalid `OCSTAGE_TLS_CA_FILE`.
+
+Limits: total timeout 10 s, response body retained up to 64 KiB (larger responses fail
+the delivery), no redirects, no retries, no persistence (stateless test delivery).
+`GET /api/v1/webhooks` returns a capability document (endpoint, fields, limits,
+`tlsCaFileEnv`). `GET /api/v1/webhooks/test` returns `405` with `Allow: POST`; `POST
+/api/v1/webhooks` returns `405` with `Allow: GET`.
+
+Note: like every OpenStage route, this endpoint is served on the loopback-only local
+server and has no additional authentication beyond the existing local API contract. It
+performs a server-side request to the URL supplied by the caller, so any process that can
+call the local API can make OpenStage contact hosts reachable from the OpenStage process.
+It is intended for local automation/testing; no event subscription or retry queue is
+implemented.
 
 ## Web GUI Studio Tools (2026-12-19)
 

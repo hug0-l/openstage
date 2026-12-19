@@ -6,11 +6,12 @@
 //! service base URL is runtime configuration; endpoint paths are relative.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+
+use crate::outbound::{self, OutboundRequest};
 
 pub const API_KEYS: [&str; 22] = [
     "controllerUrl",
@@ -144,108 +145,54 @@ pub struct HttpResponse {
     pub content_type: Option<String>,
 }
 
-fn decode_chunked(raw: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    loop {
-        let Some(rel) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
-            return Err("multistream transport: malformed chunked body".into());
-        };
-        let line = String::from_utf8_lossy(&raw[pos..pos + rel]);
-        let size_text = line.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(size_text, 16)
-            .map_err(|_| "multistream transport: bad chunk size".to_string())?;
-        pos += rel + 2;
-        if size == 0 {
-            break;
-        }
-        if pos + size > raw.len() {
-            return Err("multistream transport: truncated chunk".into());
-        }
-        out.extend_from_slice(&raw[pos..pos + size]);
-        pos += size;
-        if raw.get(pos..pos + 2) == Some(b"\r\n") {
-            pos += 2;
-        }
-    }
-    Ok(out)
+/// Total timeout for one multistream controller transport request.
+pub const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum controller response body accepted (10 MiB).
+pub const MAX_TRANSPORT_RESPONSE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Outbound HTTP/HTTPS client used by the multistream controller transport.
+///
+/// `http://` and `https://` are both supported. HTTPS uses rustls with real
+/// certificate-chain and hostname verification: public Mozilla roots by
+/// default, plus optional extra PEM CA certificates from the file named by
+/// `OCSTAGE_TLS_CA_FILE`. Redirects are not followed, non-2xx responses are
+/// returned as responses (not transport errors), and chunked response bodies
+/// are decoded by the client. The request is sent with `Accept: application/json`
+/// and, when a body is present (or for POST/PUT/PATCH), `Content-Type:
+/// application/json`. Errors are prefixed with `multistream transport:`.
+pub fn http_request(method: &str, url: &str, body: Option<&str>) -> Result<HttpResponse, String> {
+    let ca_file = outbound::env_ca_file();
+    http_request_with_ca_file(method, url, body, ca_file.as_deref())
 }
 
-/// Minimal std-only HTTP/1.1 client (`http://` only, `Connection: close`).
-/// Supports plain responses and `Transfer-Encoding: chunked` bodies.
-pub fn http_request(method: &str, url: &str, body: Option<&str>) -> Result<HttpResponse, String> {
-    let method = method.to_ascii_uppercase();
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or_else(|| format!("multistream transport: unsupported URL '{url}' (only http:// is supported)"))?;
-    let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
+/// Same as [`http_request`] with an explicit optional extra CA PEM file
+/// instead of reading `OCSTAGE_TLS_CA_FILE` (used by tests and embedding code).
+pub fn http_request_with_ca_file(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    ca_file: Option<&Path>,
+) -> Result<HttpResponse, String> {
+    let method = method.trim().to_ascii_uppercase();
+    let has_body = body.is_some() || matches!(method.as_str(), "POST" | "PUT" | "PATCH");
+    let payload = if has_body { Some(body.unwrap_or("")) } else { None };
+    let req = OutboundRequest {
+        method: &method,
+        url,
+        body: payload,
+        content_type: if has_body { Some("application/json") } else { None },
+        accept: Some("application/json"),
+        headers: &[],
+        timeout: TRANSPORT_TIMEOUT,
+        ca_file,
+        max_response_bytes: MAX_TRANSPORT_RESPONSE_BYTES,
     };
-    if authority.is_empty() {
-        return Err("multistream transport: empty host in URL".into());
-    }
-    let addr_str = if authority.contains(':') {
-        authority.to_string()
-    } else {
-        format!("{authority}:80")
-    };
-    let addr = addr_str
-        .to_socket_addrs()
-        .map_err(|e| format!("multistream transport: resolve {addr_str}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("multistream transport: no address for {addr_str}"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-        .map_err(|e| format!("multistream transport: connect {addr_str}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    let payload = body.unwrap_or("");
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: application/json\r\nConnection: close\r\n"
-    );
-    if !payload.is_empty() || method == "POST" || method == "PUT" {
-        req.push_str("Content-Type: application/json\r\n");
-        req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
-    }
-    req.push_str("\r\n");
-    req.push_str(payload);
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("multistream transport: write request: {e}"))?;
-    stream
-        .flush()
-        .map_err(|e| format!("multistream transport: flush request: {e}"))?;
-    let mut buf = Vec::new();
-    stream
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("multistream transport: read response: {e}"))?;
-    let split = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "multistream transport: malformed HTTP response".to_string())?;
-    let head = String::from_utf8_lossy(&buf[..split]).into_owned();
-    let status: u16 = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| "multistream transport: missing HTTP status".to_string())?;
-    let mut content_type = None;
-    let mut chunked = false;
-    for line in head.lines().skip(1) {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-type") {
-                content_type = Some(value.trim().to_string());
-            } else if name.trim().eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().contains("chunked")
-            {
-                chunked = true;
-            }
-        }
-    }
-    let raw_body = &buf[split + 4..];
-    let decoded = if chunked { decode_chunked(raw_body)? } else { raw_body.to_vec() };
-    Ok(HttpResponse { status, body: String::from_utf8_lossy(&decoded).into_owned(), content_type })
+    let resp = outbound::send(&req).map_err(|e| format!("multistream transport: {e}"))?;
+    Ok(HttpResponse {
+        status: resp.status,
+        body: resp.body,
+        content_type: resp.content_type,
+    })
 }
 
 fn parse_body_json(resp: &HttpResponse) -> Value {
@@ -262,8 +209,9 @@ pub struct MultistreamController {
     pub limits: LicenseLimits,
     pub logs: Vec<String>,
     pub failed_destinations: Vec<String>,
-    /// Optional remote controller base URL (`http://host:port`). `None` keeps
-    /// every operation local/offline.
+    /// Optional remote controller base URL (`http://host:port` or
+    /// `https://host:port`, optionally with a path prefix). `None` keeps every
+    /// operation local/offline.
     pub base_url: Option<String>,
     /// Recent transport exchanges (capped at 40 entries).
     pub transport_log: Vec<HttpExchange>,
@@ -435,9 +383,12 @@ impl MultistreamController {
         Ok(())
     }
 
-    /// Configure (or clear) the remote controller base URL. Only `http://` is
-    /// supported by the built-in std transport; an empty value returns to
-    /// offline mode.
+    /// Configure (or clear) the remote controller base URL. `http://` and
+    /// `https://` are supported (HTTPS uses real TLS certificate and hostname
+    /// verification, see [`http_request`]); an empty value returns to offline
+    /// mode. Bare `host:port` values are accepted and given the default
+    /// `http://` scheme. Any other explicit scheme, a missing host, userinfo or
+    /// whitespace is rejected without changing the current setting.
     pub fn set_base_url(&mut self, base: Option<&str>) -> Result<(), String> {
         match base.map(str::trim).filter(|s| !s.is_empty()) {
             None => {
@@ -446,16 +397,13 @@ impl MultistreamController {
                 Ok(())
             }
             Some(b) => {
-                // Bare `host:port` values are accepted and given the default
-                // `http://` scheme; any other explicit scheme is rejected.
-                let normalized = if b.contains("://") { b.to_string() } else { format!("http://{b}") };
-                let rest = normalized
-                    .strip_prefix("http://")
-                    .ok_or("base_url must start with http:// and include a host")?;
-                if rest.is_empty() || rest.starts_with('/') {
-                    return Err("base_url must include a host".into());
+                if b.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err("base_url must not contain whitespace or control characters".into());
                 }
-                let trimmed = normalized.trim_end_matches('/').to_string();
+                let normalized = if b.contains("://") { b.to_string() } else { format!("http://{b}") };
+                let valid = outbound::normalize_http_url(&normalized)
+                    .map_err(|e| format!("base_url: {e}"))?;
+                let trimmed = valid.trim_end_matches('/').to_string();
                 self.base_url = Some(trimmed.clone());
                 self.log(format!("Transport base URL set: {trimmed}"));
                 Ok(())
@@ -939,8 +887,16 @@ mod tests {
         assert!(!c.started);
         assert_eq!(c.to_json()["transport"], "offline");
 
-        // Rejects non-http base URLs.
-        assert!(c.set_base_url(Some("https://example.invalid")).is_err());
+        // Accepts http:// and https:// base URLs; rejects other schemes and
+        // malformed values without changing the current (unset) setting.
+        assert!(c.set_base_url(Some("ftp://example.invalid")).is_err());
+        assert!(c.set_base_url(Some("https://")).is_err());
+        assert!(c.set_base_url(Some("http://user:pass@example.invalid")).is_err());
+        assert!(c.base_url.is_none());
+        c.set_base_url(Some("https://example.invalid:8443/base/")).unwrap();
+        assert_eq!(c.base_url.as_deref(), Some("https://example.invalid:8443/base"));
+        c.set_base_url(Some("")).unwrap();
+        assert!(c.base_url.is_none());
         assert!(c.set_base_url(Some("http://")).is_err());
         assert!(c.base_url.is_none());
 
@@ -971,6 +927,10 @@ mod tests {
         let snap = c.to_persist_json();
         let restored = MultistreamController::from_persist_json(&snap);
         assert_eq!(restored.base_url.as_deref(), Some("http://127.0.0.1:9999"));
+        // HTTPS base URLs round-trip as well.
+        c.set_base_url(Some("https://controller.example:8443")).unwrap();
+        let restored_https = MultistreamController::from_persist_json(&c.to_persist_json());
+        assert_eq!(restored_https.base_url.as_deref(), Some("https://controller.example:8443"));
         assert_eq!(restored.session_id.as_deref(), Some("persist-1"));
         assert_eq!(restored.region, "ap");
         assert_eq!(restored.destinations["d1"].state, StreamingState::Failed);

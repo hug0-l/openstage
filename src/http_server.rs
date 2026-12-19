@@ -8,6 +8,8 @@
 //! - `GET /api/v1/stats.json` (object without `args`, curve array with `args`),
 //!   `GET /api/v1/stats/legend.json`
 //! - `POST /api/v1/actions/{open,switch,auto-live,transition-speed,output,command,...}`
+//! - `POST /api/v1/webhooks/test` (outbound JSON webhook delivery) and
+//!   `GET /api/v1/webhooks` (capabilities)
 //!
 //! The shared [`ServerState`] lives behind a `Mutex` and each connection is
 //! handled on its own short-lived thread, so concurrent GUI polling and
@@ -637,6 +639,12 @@ impl ServerState {
             }
             return (405, json!({ "error": "method not allowed" }));
         }
+        if clean == "/api/v1/webhooks" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (200, crate::webhook::capabilities_json());
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
         if clean == "/api/v1/audio/analysis" {
             if method.eq_ignore_ascii_case("GET") {
                 return (200, json!({ "analysis": self.last_audio_analysis }));
@@ -1142,6 +1150,75 @@ impl ServerState {
             other => (
                 400,
                 json!({ "error": format!("unknown publish action '{other}' (expected status, publish, unpublish)") }),
+            ),
+        }
+    }
+
+    /// `POST /api/v1/webhooks/test`: deliver one JSON webhook `POST` to a
+    /// validated `http://`/`https://` URL (`url` required; optional `event`
+    /// and `payload`). Returns `200` with delivery metadata when the endpoint
+    /// answered 2xx, `502` with the same metadata (status/headers/body/error)
+    /// for redirects, non-2xx responses and transport/TLS failures, and `400`
+    /// for invalid JSON or input validation errors.
+    fn post_webhook_test(&mut self, body: &[u8]) -> (u16, Value) {
+        let parsed: Value = if body.iter().all(|b| b.is_ascii_whitespace()) {
+            json!({})
+        } else {
+            match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => {
+                    return (
+                        400,
+                        json!({ "ok": false, "delivered": false, "error": format!("invalid JSON body: {e}") }),
+                    )
+                }
+            }
+        };
+        let Some(obj) = parsed.as_object() else {
+            return (
+                400,
+                json!({ "ok": false, "delivered": false, "error": "body must be a JSON object" }),
+            );
+        };
+        let url = match obj.get("url") {
+            Some(Value::String(s)) if !s.trim().is_empty() => s.as_str(),
+            Some(Value::String(_)) | None | Some(Value::Null) => {
+                return (
+                    400,
+                    json!({ "ok": false, "delivered": false, "error": "webhook: 'url' is required" }),
+                )
+            }
+            Some(_) => {
+                return (
+                    400,
+                    json!({ "ok": false, "delivered": false, "error": "webhook: 'url' must be a string" }),
+                )
+            }
+        };
+        let event = match obj.get("event") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => {
+                return (
+                    400,
+                    json!({ "ok": false, "delivered": false, "error": "webhook: 'event' must be a string" }),
+                )
+            }
+        };
+        let payload = obj.get("payload");
+        let options = crate::webhook::WebhookOptions::from_env();
+        match crate::webhook::deliver(url, event, payload, &options) {
+            Ok(delivery) => {
+                let mut value = delivery.to_json();
+                if let Some(m) = value.as_object_mut() {
+                    m.insert("ok".into(), json!(delivery.delivered));
+                }
+                let status = if delivery.delivered { 200 } else { 502 };
+                (status, value)
+            }
+            Err(e) => (
+                400,
+                json!({ "ok": false, "delivered": false, "error": e }),
             ),
         }
     }
@@ -1985,6 +2062,9 @@ impl ServerState {
         if clean == "/api/v1/publish" {
             return self.post_publish_endpoint(body);
         }
+        if clean == "/api/v1/webhooks/test" {
+            return self.post_webhook_test(body);
+        }
         if clean == "/api/v1/program/render" {
             let parsed: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
@@ -2416,6 +2496,13 @@ impl ServerState {
                 if clean == "/api/v1/program/keyed-frame" {
                     return self.handle_keyed_frame(target);
                 }
+                if clean == "/api/v1/webhooks/test" {
+                    return ServerResponse::json(
+                        405,
+                        &json!({ "error": "method not allowed" }),
+                        Some("POST"),
+                    );
+                }
                 if let Some(asset) = ui::asset(clean) {
                     return ServerResponse::new(200, asset.content_type, asset.body.into_bytes(), None);
                 }
@@ -2437,6 +2524,7 @@ impl ServerState {
                         | "/api/v1/multistream"
                         | "/api/v1/encoder-presets"
                         | "/api/v1/publish"
+                        | "/api/v1/webhooks/test"
                         | "/api/v1/program/render"
                         | "/api/v1/stinger/render"
                 );
