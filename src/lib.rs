@@ -1,6 +1,8 @@
-//! OpenStage core: clean-room reimplementation of the Wirecast-class live production engine.
+//! OpenStage core: clean-room reimplementation of the live production engine.
 pub mod actions;
+pub mod audio_meter;
 pub mod automation;
+pub mod av_sync;
 pub mod commands;
 pub mod commands_list;
 pub mod descriptor;
@@ -8,14 +10,17 @@ pub mod document;
 pub mod http;
 pub mod http_server;
 pub mod latency;
+pub mod naming;
 pub mod outputs;
 pub mod playlists;
+pub mod pm_rpc;
 pub mod presets;
 pub mod settings;
 pub mod snapshot;
 pub mod stats;
 pub mod tasks;
 pub mod transition;
+pub mod transition_bank;
 pub mod ui;
 pub mod uri;
 pub mod xml;
