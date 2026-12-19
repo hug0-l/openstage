@@ -243,6 +243,7 @@ pub fn render_transition_with_timing_and_options(
     let enc_opts = options.encode_options();
     let codec = enc_opts.codec.clone().unwrap_or_else(|| "h264".into());
     let (resolved_encoder, resolved_hw, resolved_vendor) = crate::hwaccel::resolve_encoder(&codec, &enc_opts)?;
+    let _slot = crate::hwaccel::acquire_job_slot(crate::hwaccel::max_jobs());
     let use_stinger_audio = use_audio && stinger_movie.map(has_audio_stream).unwrap_or(false);
 
     let run = |encoder: &str, hw: bool| -> Result<(), String> {

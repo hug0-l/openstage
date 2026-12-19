@@ -248,6 +248,7 @@ pub fn render_composite_with_options(
         Ok((enc, hw, vendor)) => (enc, hw, vendor),
         Err(e) => return Err(e),
     };
+    let _slot = crate::hwaccel::acquire_job_slot(crate::hwaccel::max_jobs());
     let build_and_run = |encoder: &str, hw: bool| -> Result<(), String> {
         let mut cmd = Command::new(ffmpeg());
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);

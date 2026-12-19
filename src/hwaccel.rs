@@ -264,7 +264,53 @@ pub fn apply_low_priority(cmd: &mut Command, low_priority: bool) {
     let _ = (cmd, low_priority);
 }
 
-/// Capability report for `GET /api/hwaccel`.
+struct JobSemaphore {
+    active: std::sync::Mutex<u32>,
+    cv: std::sync::Condvar,
+}
+
+fn job_semaphore() -> &'static JobSemaphore {
+    static SEM: OnceLock<JobSemaphore> = OnceLock::new();
+    SEM.get_or_init(|| JobSemaphore {
+        active: std::sync::Mutex::new(0),
+        cv: std::sync::Condvar::new(),
+    })
+}
+
+/// RAII permit bounding concurrent render jobs.
+pub struct JobPermit;
+
+impl Drop for JobPermit {
+    fn drop(&mut self) {
+        let sem = job_semaphore();
+        let mut active = sem.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        sem.cv.notify_one();
+    }
+}
+
+/// Maximum concurrent renders (env `OC_HWACCEL_MAX_JOBS`, default 1).
+pub fn max_jobs() -> u32 {
+    std::env::var("OC_HWACCEL_MAX_JOBS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|v| *v >= 1)
+        .unwrap_or(1)
+}
+
+/// Wait for a free render slot so parallel requests cannot exhaust the machine.
+pub fn acquire_job_slot(limit: u32) -> JobPermit {
+    let limit = limit.max(1);
+    let sem = job_semaphore();
+    let mut active = sem.active.lock().unwrap_or_else(|e| e.into_inner());
+    while *active >= limit {
+        active = sem.cv.wait(active).unwrap_or_else(|e| e.into_inner());
+    }
+    *active += 1;
+    JobPermit
+}
+
+/// Capability report for `GET /api/v1/hwaccel`.
 pub fn capabilities_json(probe: bool) -> Value {
     let listed = parse_encoders();
     let mut encoders = Vec::new();
