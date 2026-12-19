@@ -472,3 +472,34 @@ See `evidence/wirecast-native-strings.md` (679 cmd_* tokens, section 9 deltas D1
   `net.telestream.wirecast.xml`, `C:\ProgramData\Telestream\{}.xml`, Roaming/Local AppData
   KnownFolder GUIDs, IconCache thumbnails.
 - Open: latency/speedtest JSON members; full wirecast:// grammar; wirecastd RPC schema; 7272 role.
+
+## 10. Addendum 2 — 2026-12-19 state/stats JSON schema (G4)
+
+Evidence: `evidence/wirecast-state-schema.md` (decompiled handlers, addresses, literals).
+
+- Correction: the three `api/v1/state/*` functions are **multistream-API client request senders**
+  that build `<base>/api/v1/state/<name>` and send via `cHttpSession`; they are NOT local HTTP
+  route handlers. `/api/v1/stats.json` and `/api/v1/stats/legend.json` are genuine local
+  `vaHttp::Service` handlers (`vaStatisticsService::Statistics` / `Legend`).
+- latency (`0x140493e60`): GET, no request JSON; response JSON not consumed (lambda computes
+  elapsed ms and forwards `(status, ms)`); server-side keys unresolved.
+- speedtest (`0x1404941d0`): POST with `application/octet-stream` body; response
+  `{"length": <int>}` optional (default 0).
+- streaming (`0x1404938a0`): PUT request JSON `{"sessionId": <int64>, "sessionKey": "<string>"}`;
+  response `{"activeDestinationsIds": [<number>...], "failedDestinations": [{"destinationId":
+  <number required>, "lastConnectionError": "<optional string, default empty>"}]}`.
+- stats.json (`0x1405bdf40`): query `args` = `{requested_stats_ids[] (strings), time_utc_sec
+  (u64, default 0), duration_sec (i32, default 60, 1..86400), resample (u32, default 0xFFFFFFFF),
+  doc_id (i64, default 0)}`; response JSON array of `{id, time_span_usec:[t0,t1,1000000],
+  points:[[t_usec int64, value double]...], units, range_max int32}`.
+- legend.json (`0x1405be550`): query `{doc_id}` only; response `{system:["cpu","memory"],
+  outputs:[{id, stats:[ids...]}], names:{id: displayName}}`.
+- Also recovered: stat-name switch (`0x1405bd590`), units table (`0x140b976a0`), `"o{}_{}"` stat-id
+  format, ISO 4-stat vs live 20-stat maps with Patois keys; static anomaly: possible units-table
+  off-by-one for stat ids >= 10.
+- OpenStage decision unchanged: our `/api/v1/state/*` + `/api/v1/stats.json` remain OpenStage-owned
+  local endpoints with documented member sets (WC-Q-02/09); this evidence documents the original
+  multistream client behaviour.
+- Open (see evidence §7): U1 server-side latency keys; U2 speedtest length semantics; U3 stats edge
+  cases; U4 live-output scope prefix; U5 units off-by-one; U6-U8 4CC PATCH/DELETE, body bridge,
+  UI callers.
