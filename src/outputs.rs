@@ -38,6 +38,10 @@ pub struct OutputState {
     pub destinations: Vec<String>,
 }
 
+impl Default for OutputState {
+    fn default() -> Self { Self::new() }
+}
+
 impl OutputState {
     pub fn new() -> Self {
         Self {
@@ -176,10 +180,6 @@ impl OutputState {
             "destinations": self.destinations,
         })
     }
-}
-
-impl Default for OutputState {
-    fn default() -> Self { Self::new() }
 }
 
 #[cfg(test)]

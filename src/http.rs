@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use crate::automation::App;
 use crate::document::Document;
 use crate::latency::LatencyGovernor;
+use crate::outputs::OutputState;
 
 fn live_shot_ids(doc: &Document) -> Vec<Value> {
     doc.live.iter().map(|s| match s {
@@ -47,6 +48,24 @@ pub fn state_speedtest(session_id: &str, session_key: &str, relay_endpoint: Opti
         "sessionKey": session_key,
         "state": if relay_endpoint.is_some() { "idle" } else { "unconfigured" },
         "relayEndpoint": relay_endpoint,
+    })
+}
+
+/// `/api/v1/state/outputs` — broadcast/record/archive/ISO/snapshot state (own member set).
+pub fn state_outputs(out: &OutputState) -> Value {
+    json!({
+        "broadcast": out.broadcast,
+        "recordToDisk": out.record_to_disk,
+        "archive": out.archive,
+        "isoRecord": out.iso_record,
+        "recordingPath": out.recording_path,
+        "activeDestination": out.active_stream_destination,
+        "destinations": out.destinations,
+        "activeRecording": out.active_recording().map(|r| json!({
+            "path": r.path, "startedMs": r.started_ms
+        })),
+        "recordingCount": out.recordings.len(),
+        "snapshots": out.snapshots,
     })
 }
 
@@ -92,6 +111,7 @@ pub fn route(
     match path {
         "/api/v1/state/latency" => (200, state_latency(doc, gov, session_id, session_key, qpc_timestamp)),
         "/api/v1/state/streaming" => (200, state_streaming(doc, session_id, session_key, streaming)),
+        "/api/v1/state/outputs" => (200, state_outputs(&app.outputs)),
         "/api/v1/state/speedtest" => (200, state_speedtest(session_id, session_key, relay_endpoint)),
         "/api/v1/stats.json" => (200, stats_json(doc)),
         _ => (404, json!({"error": "not found"})),

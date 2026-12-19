@@ -142,3 +142,25 @@ or out-of-range members are rejected as an error (a missing file gives defaults;
   "http_port": null
 }
 ```
+
+## `GET /api/v1/state/outputs` (added 2026-12-19)
+
+OpenStage-owned member set for the outputs/recording state model (`OutputState`):
+
+```json
+{
+  "broadcast": false,
+  "recordToDisk": false,
+  "archive": false,
+  "isoRecord": false,
+  "recordingPath": null,
+  "activeDestination": null,
+  "destinations": [],
+  "activeRecording": null,
+  "recordingCount": 0,
+  "snapshots": []
+}
+```
+
+`activeRecording` is `{ "path": string|null, "startedMs": uint }` while a record run is open.
+`broadcast` and `recordToDisk` are independent; at most one destination is active at a time.

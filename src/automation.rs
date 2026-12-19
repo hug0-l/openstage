@@ -19,12 +19,16 @@ pub fn index_of(id: u32) -> Option<usize> { if id == 0 { None } else { Some((id 
 
 pub struct App {
     pub documents: Vec<Document>,
+    /// Output/session state served by `/api/v1/state/outputs` (broadcast, record, ISO, snapshots).
+    pub outputs: crate::outputs::OutputState,
 }
 
 impl Default for App { fn default() -> Self { Self::new() } }
 
 impl App {
-    pub fn new() -> Self { Self { documents: Vec::new() } }
+    pub fn new() -> Self {
+        Self { documents: Vec::new(), outputs: crate::outputs::OutputState::new() }
+    }
 
     pub fn open_document(&mut self, title: &str, doc: Document) -> usize {
         let mut doc = doc;

@@ -36,6 +36,24 @@ fn state_routes_return_own_schema() {
     assert_eq!(body["state"], "idle");
     assert_eq!(body["relayEndpoint"], "rtmp://127.0.0.1/live");
 
+    // outputs state (own member set): defaults -> idle, then reflect broadcast/record toggles
+    let (st, body) = http::route(&app, &gov, "GET", "/api/v1/state/outputs", "s", "k", 0, false, None);
+    assert_eq!(st, 200);
+    assert_eq!(body["broadcast"], false);
+    assert_eq!(body["recordToDisk"], false);
+    assert_eq!(body["recordingCount"], 0);
+    app.outputs.add_destination("rtmp://127.0.0.1/live");
+    app.outputs.start_broadcast("rtmp://127.0.0.1/live").unwrap();
+    app.outputs.set_recording_path("/tmp/rec.mp4");
+    assert_eq!(app.outputs.toggle_record(1000), true);
+    let (_, body) = http::route(&app, &gov, "GET", "/api/v1/state/outputs", "s", "k", 0, false, None);
+    assert_eq!(body["broadcast"], true);
+    assert_eq!(body["activeDestination"], "rtmp://127.0.0.1/live");
+    assert_eq!(body["recordToDisk"], true);
+    assert_eq!(body["activeRecording"]["path"], "/tmp/rec.mp4");
+    assert_eq!(body["activeRecording"]["startedMs"], 1000);
+    assert_eq!(body["recordingCount"], 1);
+
     let (st, body) = http::route(&app, &gov, "GET", "/api/v1/stats.json", "s", "k", 0, false, None);
     assert_eq!(st, 200);
     assert_eq!(body["document"]["shots"], 1);
