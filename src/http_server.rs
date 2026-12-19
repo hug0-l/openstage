@@ -104,6 +104,12 @@ pub struct ServerState {
     pub last_invoked_ms: Option<u64>,
     /// Ring buffer of real server metric samples (`/api/v1/stats.json?args=...`).
     pub metrics: MetricsRing,
+    /// Audio meter ballistics state per channel (`/api/v1/audio/meters`).
+    pub meters: Vec<crate::audio_meter::AudioMeter>,
+    /// Recovered latency governor state (`/api/v1/av-sync`).
+    pub av_sync: crate::av_sync::LatencyGovernorState,
+    /// Recovered transition bank (`/api/v1/transition-bank`).
+    pub transition_bank: crate::transition_bank::TransitionBank,
     /// When set, settings updates are persisted to this JSON file.
     settings_path: Option<PathBuf>,
     started: Instant,
@@ -129,6 +135,9 @@ impl ServerState {
             last_command: None,
             last_invoked_ms: None,
             metrics: MetricsRing::new(stats::METRICS_RING_CAPACITY),
+            meters: vec![crate::audio_meter::AudioMeter::default()],
+            av_sync: crate::av_sync::LatencyGovernorState::new(),
+            transition_bank: crate::transition_bank::TransitionBank::default(),
             settings_path,
             started: Instant::now(),
         };
@@ -361,6 +370,38 @@ impl ServerState {
             }
             return (200, stats::legend_json(&self.app.outputs));
         }
+        if clean == "/api/v1/audio/meters" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (200, self.meters_json());
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
+        if clean == "/api/v1/av-sync" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (200, self.av_sync_json());
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
+        if clean == "/api/v1/transition-bank" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (200, self.transition_bank_json());
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
+        if clean == "/api/v1/pm/commands" {
+            if !method.eq_ignore_ascii_case("GET") {
+                return (405, json!({ "error": "method not allowed" }));
+            }
+            return (
+                200,
+                json!({
+                    "control": crate::pm_rpc::CONTROL_COMMANDS.to_vec(),
+                    "tsrc": crate::pm_rpc::TSRC_COMMANDS.to_vec(),
+                    "launchArgsExample": crate::pm_rpc::launch_args("Source1", 19000, "Source", "guid"),
+                    "maxPayload": crate::pm_rpc::MAX_PAYLOAD,
+                }),
+            );
+        }
         let ns = self.started.elapsed().as_nanos();
         let qpc = ns.min(u64::MAX as u128) as u64;
         // The live governor target always mirrors the current settings.
@@ -379,6 +420,244 @@ impl ServerState {
         )
     }
 
+    /// `GET /api/v1/audio/meters` — current per-channel meter ballistics state.
+    pub fn meters_json(&self) -> Value {
+        let channels: Vec<Value> = self
+            .meters
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                json!({
+                    "channel": i,
+                    "min_db": m.min_db,
+                    "max_db": m.max_db,
+                    "clamped_db": m.clamped_db,
+                    "smoothed": m.smoothed,
+                    "peak": m.peak,
+                    "peak_db": m.peak_db,
+                    "anchor_ts_ns": m.anchor_ts_ns,
+                    "peak_ts_ns": m.peak_ts_ns,
+                    "dirty_min": m.dirty_min,
+                    "dirty_max": m.dirty_max,
+                })
+            })
+            .collect();
+        json!({ "channelCount": self.meters.len(), "channels": channels })
+    }
+
+    fn post_audio_meters(&mut self, body: &[u8]) -> (u16, Value) {
+        let v: Value = match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+        };
+        let Some(amplitude) = v.get("amplitude").and_then(Value::as_f64) else {
+            return (400, json!({ "error": "'amplitude' must be a number" }));
+        };
+        let channel = v.get("channel").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let now_ns = match v.get("now_ns").and_then(Value::as_i64) {
+            Some(ns) => ns,
+            None => self.now_ms() as i64 * 1_000_000,
+        };
+        while self.meters.len() <= channel {
+            self.meters.push(crate::audio_meter::AudioMeter::default());
+        }
+        let m = &mut self.meters[channel];
+        let changed = m.update(amplitude, now_ns);
+        (
+            200,
+            json!({
+                "changed": changed,
+                "channel": channel,
+                "clamped_db": m.clamped_db,
+                "smoothed": m.smoothed,
+                "peak": m.peak,
+                "peak_db": m.peak_db,
+                "dirty_min": m.dirty_min,
+                "dirty_max": m.dirty_max,
+                "now_ns": now_ns,
+            }),
+        )
+    }
+
+    /// `GET /api/v1/av-sync` — recovered latency governor state.
+    pub fn av_sync_json(&self) -> Value {
+        let g = &self.av_sync;
+        json!({
+            "adjustments": g.adjustments,
+            "extra_audio_delay_us": g.extra_audio_delay_us,
+            "video_leads_us": g.video_leads_us,
+            "applied_latency_us": g.applied_latency_us,
+            "max_latency_us": g.max_latency_us,
+            "max_delay_us": g.max_delay_us,
+            "audio_running": g.audio_running,
+            "warning_latched": g.warning_latched,
+            "flags": g.flags,
+            "nodes": g.nodes,
+            "primary_node": g.primary_node,
+            "primary_accumulator": g.primary_accumulator,
+            "video_sum": g.video_sum,
+            "video_count": g.video_count,
+            "audio_sum": g.audio_sum,
+            "audio_count": g.audio_count,
+            "queued_avg_us": g.queue.queued_avg_us(),
+            "events": g.events,
+        })
+    }
+
+    fn post_av_sync(&mut self, body: &[u8]) -> (u16, Value) {
+        let v: Value = if body.iter().all(|b| b.is_ascii_whitespace()) {
+            json!({})
+        } else {
+            match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+            }
+        };
+        let Some(o) = v.as_object() else {
+            return (400, json!({ "error": "body must be a JSON object" }));
+        };
+        let g = &mut self.av_sync;
+        if let Some(val) = o.get("applied_latency_us").and_then(Value::as_i64) {
+            g.applied_latency_us = val;
+        }
+        if let Some(val) = o.get("max_delay_us").and_then(Value::as_i64) {
+            g.max_delay_us = val;
+        }
+        if let Some(val) = o.get("audio_running").and_then(Value::as_bool) {
+            g.audio_running = val;
+        }
+        if let Some(val) = o.get("extra_audio_delay_us").and_then(Value::as_i64) {
+            g.extra_audio_delay_us = val;
+        }
+        if let Some(val) = o.get("max_latency_us").and_then(Value::as_i64) {
+            g.max_latency_us = val;
+        }
+        if let Some(primary) = o.get("primary_node").and_then(Value::as_str) {
+            g.primary_node = Some(primary.to_string());
+            g.nodes.entry(primary.to_string()).or_insert(0);
+        }
+        if let Some(queue_us) = o.get("queue_us").and_then(Value::as_i64) {
+            let frame_t = o.get("frame_t").and_then(Value::as_i64).unwrap_or(g.last_processed_ts);
+            g.queue.push(frame_t, queue_us);
+        }
+        if let Some(map) = o.get("nodes").and_then(Value::as_object) {
+            for (k, val) in map {
+                if let Some(n) = val.as_i64() {
+                    g.nodes.insert(k.clone(), n);
+                }
+            }
+        }
+        // Optional apply_latency_config helper.
+        let mut applied = Value::Null;
+        if let (Some(max_s), Some(fix_s)) = (
+            o.get("maximum_latency_seconds").and_then(Value::as_f64),
+            o.get("fixed_latency_seconds").and_then(Value::as_f64),
+        ) {
+            let use_fixed = o.get("use_fixed").and_then(Value::as_bool).unwrap_or(true);
+            let global = o.get("global_latency_us").and_then(Value::as_i64).unwrap_or(0);
+            let cfg = crate::av_sync::apply_latency_config(max_s, fix_s, use_fixed, global);
+            g.max_latency_us = cfg.max_latency_us;
+            g.applied_latency_us = cfg.applied_latency_us;
+            applied = json!({
+                "max_latency_us": cfg.max_latency_us,
+                "target_us": cfg.target_us,
+                "request_us": cfg.request_us,
+                "applied_latency_us": cfg.applied_latency_us,
+                "clamped_to_max": cfg.clamped_to_max,
+            });
+        }
+        let mut outcome = Value::Null;
+        if o.contains_key("delta_us") || o.contains_key("video_sum") {
+            if let Some(avg) = o.get("sync_averages").and_then(Value::as_object) {
+                g.set_sync_averages(
+                    avg.get("video_sum").and_then(Value::as_i64).unwrap_or(g.video_sum),
+                    avg.get("video_count").and_then(Value::as_i64).unwrap_or(g.video_count),
+                    avg.get("audio_sum").and_then(Value::as_i64).unwrap_or(g.audio_sum),
+                    avg.get("audio_count").and_then(Value::as_i64).unwrap_or(g.audio_count),
+                );
+            }
+            if let Some(val) = o.get("video_sum").and_then(Value::as_i64) {
+                g.video_sum = val;
+            }
+            if let Some(val) = o.get("video_count").and_then(Value::as_i64) {
+                g.video_count = val;
+            }
+            if let Some(val) = o.get("audio_sum").and_then(Value::as_i64) {
+                g.audio_sum = val;
+            }
+            if let Some(val) = o.get("audio_count").and_then(Value::as_i64) {
+                g.audio_count = val;
+            }
+            let frame_t = o.get("frame_t").and_then(Value::as_i64).unwrap_or(0);
+            let frame_count = o.get("frame_count").and_then(Value::as_i64).unwrap_or(0);
+            let res = match o.get("delta_us").and_then(Value::as_i64) {
+                Some(delta) => g.check_and_adjust_delta(delta, frame_t, frame_count),
+                None => g.check_and_adjust(frame_t, frame_count),
+            };
+            outcome = match res {
+                crate::av_sync::AdjustOutcome::NoAverages => json!({ "result": "no_averages" }),
+                crate::av_sync::AdjustOutcome::Adjusted { total_us } => {
+                    json!({ "result": "adjusted", "total_us": total_us })
+                }
+                crate::av_sync::AdjustOutcome::WithinTolerance { total_us } => {
+                    json!({ "result": "within_tolerance", "total_us": total_us })
+                }
+                crate::av_sync::AdjustOutcome::AudioNotRunning => json!({ "result": "audio_not_running" }),
+            };
+        }
+        (200, json!({ "ok": true, "state": self.av_sync_json(), "applied": applied, "outcome": outcome }))
+    }
+
+    /// `GET /api/v1/transition-bank` — slots, selection and resolved defaults.
+    pub fn transition_bank_json(&self) -> Value {
+        let bank = &self.transition_bank;
+        let selected_id = bank.selected_id();
+        json!({
+            "unique_ids": bank.unique_ids,
+            "selected": bank.selected,
+            "selected_id": selected_id,
+            "duration_us": crate::transition_bank::transition_duration_us(selected_id, None),
+            "interpolator": crate::transition_bank::transition_interpolator(selected_id, None),
+            "playlist_default": crate::transition_bank::playlist_transition_default(),
+            "document_fields": Value::Object(bank.to_document_fields()),
+        })
+    }
+
+    fn post_transition_bank(&mut self, body: &[u8]) -> (u16, Value) {
+        let v: Value = if body.iter().all(|b| b.is_ascii_whitespace()) {
+            json!({})
+        } else {
+            match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+            }
+        };
+        let Some(o) = v.as_object() else {
+            return (400, json!({ "error": "body must be a JSON object" }));
+        };
+        if let Some(sel) = o.get("selected").and_then(Value::as_u64) {
+            if sel > 2 {
+                return (400, json!({ "error": "selected must be 0, 1 or 2" }));
+            }
+            self.transition_bank.selected = sel as u8;
+        }
+        if let Some(ids) = o.get("unique_ids").and_then(Value::as_array) {
+            if ids.len() != 3 || ids.iter().any(|v| !v.is_string()) {
+                return (400, json!({ "error": "unique_ids must be an array of three strings" }));
+            }
+            for (i, v) in ids.iter().enumerate() {
+                self.transition_bank.unique_ids[i] = v.as_str().unwrap().to_string();
+            }
+        }
+        if let Some(slot) = o.get("select_slot").and_then(Value::as_u64) {
+            if slot > 2 {
+                return (400, json!({ "error": "select_slot must be 0, 1 or 2" }));
+            }
+            self.transition_bank.selected = slot as u8;
+        }
+        (200, json!({ "ok": true, "bank": self.transition_bank_json() }))
+    }
+
     /// Server clock in whole milliseconds since this state was created.
     /// Used as the default `time_ms` for recording toggles.
     pub fn now_ms(&self) -> u64 {
@@ -389,6 +668,22 @@ impl ServerState {
     /// Returns `(status, json_body)`. Non-action paths return `404`.
     pub fn handle_post(&mut self, path: &str, body: &[u8]) -> (u16, Value) {
         let clean = path.split('?').next().unwrap_or(path);
+        if clean == "/api/v1/audio/meters" {
+            return self.post_audio_meters(body);
+        }
+        if clean == "/api/v1/av-sync" {
+            return self.post_av_sync(body);
+        }
+        if clean == "/api/v1/transition-bank" {
+            return self.post_transition_bank(body);
+        }
+        if clean == "/api/v1/pm/rpc" {
+            let parsed: Value = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+            };
+            return (200, crate::pm_rpc::dispatch(&parsed));
+        }
         if !actions::is_action_path(clean) {
             return (404, json!({ "error": "not found" }));
         }
@@ -597,7 +892,14 @@ impl ServerState {
                     let (status, value) = self.handle_task_action(body);
                     return ServerResponse::json(status, &value, None);
                 }
-                if actions::is_action_path(clean) {
+                let study_route = matches!(
+                    clean,
+                    "/api/v1/audio/meters"
+                        | "/api/v1/av-sync"
+                        | "/api/v1/transition-bank"
+                        | "/api/v1/pm/rpc"
+                );
+                if study_route || actions::is_action_path(clean) {
                     let (status, value) = self.handle_post(target, body);
                     return ServerResponse::json(status, &value, None);
                 }
