@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="OpenStage live production console">
+  <title>OpenStage — Live Production Console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2048%2048%22%3E%3Crect%20width%3D%2248%22%20height%3D%2248%22%20rx%3D%2212%22%20fill%3D%22%23ff5a36%22%2F%3E%3Cpath%20d%3D%22M12%2032.5L24%2012.5L36%2032.5%22%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-width%3D%224%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3Ccircle%20cx%3D%2224%22%20cy%3D%2230%22%20r%3D%224%22%20fill%3D%22%23fff%22%2F%3E%3C%2Fsvg%3E">
+  <link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 48 48" role="img" aria-label="OpenStage logo">
+          <defs>
+            <linearGradient id="logo-grad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#ff8a4c"/>
+              <stop offset="1" stop-color="#ff3b4e"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="44" height="44" rx="13" fill="url(#logo-grad)"/>
+          <path d="M12 32.5 L24 12.5 L36 32.5" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="24" cy="30" r="4" fill="#ffffff"/>
+          <path d="M10.5 39.5 H37.5" stroke="#ffffff" stroke-opacity="0.55" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+        <div class="brand-text">
+          <div class="brand-line">
+            <span class="brand-name">Open<span>Stage</span></span>
+            <span class="version-chip" id="app-version">v{{VERSION}}</span>
+          </div>
+          <div class="brand-sub">Live production console</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="doc-pill" title="Current document">
+          <span class="doc-pill-label">Document</span>
+          <span class="doc-pill-name" id="doc-pill-name">OpenStage</span>
+        </div>
+        <div class="conn conn--idle" id="connection-status" role="status" aria-live="polite" title="Local state feed">
+          <span class="conn-dot" aria-hidden="true"></span>
+          <span id="connection-label">Connecting…</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="col col-left" aria-label="Document and layers">
+        <section class="card" id="document-card" aria-labelledby="document-title">
+          <div class="card-head">
+            <div>
+              <p class="kicker">Source</p>
+              <h2 id="document-title">Document</h2>
+            </div>
+            <span class="chip" id="doc-summary-chip">—</span>
+          </div>
+
+          <form class="open-form" id="open-form" autocomplete="off">
+            <label class="field-label" for="open-path">Open .wcst presentation</label>
+            <div class="field-row">
+              <input class="input" id="open-path" name="path" type="text" placeholder="C:\shows\my-show.wcst" spellcheck="false" autocomplete="off">
+              <button class="btn btn-primary" id="open-btn" type="submit">Load</button>
+            </div>
+            <p class="field-hint" id="doc-summary">Waiting for state…</p>
+          </form>
+
+          <div class="divider"></div>
+
+          <div class="switch-row">
+            <div>
+              <div class="row-title">AutoLive</div>
+              <div class="row-sub">Shot changes go on air immediately</div>
+            </div>
+            <label class="switch" title="Toggle AutoLive">
+              <input type="checkbox" id="auto-live" aria-label="AutoLive">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+
+          <div class="speed-block">
+            <div class="speed-head">
+              <div>
+                <div class="row-title">Transition speed</div>
+                <div class="row-sub" id="speed-sub">Normal · 800 ms</div>
+              </div>
+            </div>
+            <div class="speed-steps" id="speed-selector" role="group" aria-label="Transition speed"></div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="section-label">Layers</div>
+          <div class="layer-list" id="layer-list"></div>
+        </section>
+      </aside>
+
+      <section class="col col-center" aria-labelledby="program-title">
+        <div class="program-head">
+          <div>
+            <p class="kicker">Switcher</p>
+            <h2 id="program-title">Program &amp; Preview</h2>
+          </div>
+          <div class="legend">
+            <span class="badge badge-live"><span class="badge-dot"></span>Live</span>
+            <span class="badge badge-upcoming">Upcoming</span>
+          </div>
+        </div>
+
+        <div class="transition-strip" id="transition-strip" data-state="idle">
+          <div class="transition-strip-text">
+            <span class="transition-label" id="transition-label">Transition idle</span>
+            <span class="transition-meta" id="transition-meta">Select a shot to take it live</span>
+          </div>
+          <div class="progress progress-lg"><div class="progress-fill" id="transition-fill"></div></div>
+        </div>
+
+        <div class="layer-grid" id="layer-grid" aria-live="off"></div>
+      </section>
+
+      <aside class="col col-right" aria-label="Outputs and latency">
+        <section class="card" aria-labelledby="outputs-title">
+          <div class="card-head">
+            <div>
+              <p class="kicker">Session</p>
+              <h2 id="outputs-title">Outputs</h2>
+            </div>
+            <span class="chip chip-status chip-idle" id="broadcast-chip">Off air</span>
+          </div>
+
+          <div class="output-block">
+            <div class="section-label">Stream destinations</div>
+            <div class="dest-list" id="dest-list"></div>
+            <form class="field-row field-row-tight" id="dest-form" autocomplete="off">
+              <input class="input" id="dest-input" type="text" placeholder="rtmp://studio/live" spellcheck="false" autocomplete="off" aria-label="New streaming destination">
+              <button class="btn" id="dest-add-btn" type="submit">Add</button>
+            </form>
+            <div class="btn-row">
+              <button class="btn btn-danger-ghost" id="broadcast-stop" type="button" disabled>Stop broadcast</button>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="output-block">
+            <div class="section-label">Record to disk</div>
+            <div class="record-row">
+              <button class="btn btn-record" id="record-toggle" type="button"><span class="rec-dot" aria-hidden="true"></span><span id="record-toggle-label">Start recording</span></button>
+              <div class="record-timer" id="record-timer" aria-live="off">00:00:00</div>
+            </div>
+            <p class="field-hint" id="record-detail">Not recording.</p>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="output-block">
+            <div class="section-label">Quick actions</div>
+            <div class="quick-row">
+              <button class="btn btn-toggle" id="iso-toggle" type="button" aria-pressed="false"><span class="toggle-ind" aria-hidden="true"></span>ISO record</button>
+              <button class="btn" id="snapshot-btn" type="button">Snapshot</button>
+            </div>
+            <p class="field-hint" id="snapshot-detail">No snapshots taken.</p>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="latency-title">
+          <div class="card-head">
+            <div>
+              <p class="kicker">Audio / video sync</p>
+              <h2 id="latency-title">Latency governor</h2>
+            </div>
+            <span class="chip" id="latency-chip">— ms target</span>
+          </div>
+          <div class="gauge">
+            <div class="gauge-head"><span>Video leads audio</span><span class="gauge-value" id="lat-drift">—</span></div>
+            <div class="progress progress-drift"><div class="progress-fill" id="lat-drift-fill"></div></div>
+          </div>
+          <div class="stat-grid">
+            <div class="stat"><span class="stat-label">Target latency</span><span class="stat-value" id="lat-target">—</span></div>
+            <div class="stat"><span class="stat-label">Audio delay</span><span class="stat-value" id="lat-delay">—</span></div>
+            <div class="stat"><span class="stat-label">Video leads audio</span><span class="stat-value" id="lat-lead">—</span></div>
+            <div class="stat"><span class="stat-label">Max step</span><span class="stat-value" id="lat-step">—</span></div>
+          </div>
+          <p class="field-hint" id="latency-foot">Governor state is read from the local state feed.</p>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <details class="raw" id="raw-details">
+        <summary>
+          <span class="raw-title">Raw state JSON</span>
+          <span class="raw-sub">stats · latency · streaming · speedtest · outputs</span>
+          <span class="raw-updated" id="raw-updated">never</span>
+        </summary>
+        <pre id="raw-state" tabindex="0">{}</pre>
+      </details>
+    </footer>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

@@ -118,7 +118,8 @@ fn flag_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 /// `openstage serve <port> [--session-id X] [--session-key Y] [--streaming]`
-/// `rest` is the argument list after the `serve` subcommand.
+/// `openstage ui <port> [...same flags]` (alias of `serve`)
+/// `rest` is the argument list after the subcommand.
 fn cmd_serve(rest: &[String]) -> ExitCode {
     let Some(port) = rest.first().and_then(|s| s.parse::<u16>().ok()) else {
         usage();
@@ -170,6 +171,7 @@ fn usage() {
     eprintln!("  openstage addshot <file.wcst> <layer-name|1-based-index> <media-path> [--save]");
     eprintln!("  openstage switch <file.wcst> <layer-name|1-based-index> <shot-index> [--auto-live] [--save]");
     eprintln!("  openstage serve <port> [--session-id X] [--session-key Y] [--streaming]");
+    eprintln!("  openstage ui <port>    (alias of serve; prints the Web GUI URL)");
     eprintln!("  openstage version");
 }
 
@@ -197,7 +199,7 @@ fn main() -> ExitCode {
             },
             _ => { usage(); ExitCode::from(64) }
         },
-        Some("serve") => cmd_serve(&args[1..]),
+        Some("serve") | Some("ui") => cmd_serve(&args[1..]),
         Some("version") | Some("--version") => { println!("openstage {}", env!("CARGO_PKG_VERSION")); ExitCode::SUCCESS }
         _ => { usage(); ExitCode::from(64) }
     }

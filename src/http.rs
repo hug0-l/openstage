@@ -7,6 +7,7 @@ use crate::automation::App;
 use crate::document::Document;
 use crate::latency::LatencyGovernor;
 use crate::outputs::OutputState;
+use crate::transition::SPEED_DURATIONS_MS;
 
 fn live_shot_ids(doc: &Document) -> Vec<Value> {
     doc.live.iter().map(|s| match s {
@@ -69,7 +70,9 @@ pub fn state_outputs(out: &OutputState) -> Value {
     })
 }
 
-/// `/api/v1/stats.json` — OpenStage-owned stats document.
+/// `/api/v1/stats.json` — OpenStage-owned stats document. The Web GUI also
+/// reads `shots` (names/ids for layer cards) and `transitionSpeeds` (speed
+/// token durations from `transition::SPEED_DURATIONS_MS`).
 pub fn stats_json(doc: &Document) -> Value {
     json!({
         "document": {
@@ -79,10 +82,20 @@ pub fn stats_json(doc: &Document) -> Value {
             "otherChildren": doc.others.len(),
         },
         "layers": doc.layer_names,
+        "shots": doc.shots.iter().enumerate().map(|(i, s)| json!({
+            "id": i + 1,
+            "name": s.name,
+            "kind": s.kind,
+            "layer": s.layer,
+        })).collect::<Vec<_>>(),
         "preview": doc.preview.iter().map(|s| s.map(|i| i + 1)).collect::<Vec<_>>(),
         "live": doc.live.iter().map(|s| s.map(|i| i + 1)).collect::<Vec<_>>(),
         "autoLive": doc.auto_live,
         "transitionSpeed": doc.transition_speed,
+        "transitionSpeeds": SPEED_DURATIONS_MS.iter().map(|(speed, ms)| json!({
+            "speed": speed,
+            "durationMs": ms,
+        })).collect::<Vec<_>>(),
         "activeTransition": doc.active_transition_index,
         "audioMutedToSpeaker": doc.audio_muted_to_speaker,
     })
