@@ -684,6 +684,35 @@ impl ServerState {
             };
             return (200, crate::pm_rpc::dispatch(&parsed));
         }
+        if clean == "/api/v1/stinger/render" {
+            let parsed: Value = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+            };
+            let Some(o) = parsed.as_object() else {
+                return (400, json!({ "error": "body must be a JSON object" }));
+            };
+            let get_path = |key: &str| o.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+            let (Some(a), Some(b), Some(out)) = (get_path("clip_a"), get_path("clip_b"), get_path("out")) else {
+                return (400, json!({ "error": "clip_a, clip_b and out are required" }));
+            };
+            let offset = o.get("offset_secs").and_then(Value::as_f64).unwrap_or(1.0);
+            let duration = o.get("duration_secs").and_then(Value::as_f64).unwrap_or(1.0);
+            let stinger = get_path("stinger_movie");
+            let use_audio = o.get("use_audio").and_then(Value::as_bool).unwrap_or(false);
+            return match crate::stinger::render_transition(
+                std::path::Path::new(a),
+                std::path::Path::new(b),
+                std::path::Path::new(out),
+                offset,
+                duration,
+                stinger.map(std::path::Path::new),
+                use_audio,
+            ) {
+                Ok(report) => (200, report),
+                Err(e) => (400, json!({ "error": e })),
+            };
+        }
         if !actions::is_action_path(clean) {
             return (404, json!({ "error": "not found" }));
         }
@@ -898,6 +927,7 @@ impl ServerState {
                         | "/api/v1/av-sync"
                         | "/api/v1/transition-bank"
                         | "/api/v1/pm/rpc"
+                        | "/api/v1/stinger/render"
                 );
                 if study_route || actions::is_action_path(clean) {
                     let (status, value) = self.handle_post(target, body);

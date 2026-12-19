@@ -22,6 +22,7 @@ pub mod shm_mmap;
 pub mod shm_queue;
 pub mod snapshot;
 pub mod stats;
+pub mod stinger;
 pub mod tasks;
 pub mod transition;
 pub mod transition_bank;
