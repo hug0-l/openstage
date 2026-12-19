@@ -5,11 +5,13 @@ pub mod document;
 pub mod http;
 pub mod http_server;
 pub mod latency;
+pub mod outputs;
 pub mod presets;
 pub mod settings;
 pub mod uri;
 pub mod xml;
 pub use document::{Asset, Document, Shot, DEFAULT_LAYERS, TRANSITION_SPEEDS};
+pub use outputs::{OutputState, Recording};
 
 /// FNV-1a 64-bit hash (the command-name hash function verified in the reference host,
 /// see cleanroom-spec §7f; OpenStage uses the same mechanism for its own command table).

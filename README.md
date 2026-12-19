@@ -21,4 +21,7 @@ application.
   `/api/v1/stats.json`; schema in `docs/http-api.md`; WC-Q-02/WC-Q-09)
 - [ ] core document model, switching engine (layers, AutoLive/Go, transitions)
 - [ ] task-worker sources (process + shared-memory queues), audio latency governor
-- [ ] outputs / presets / recording
+- [x] outputs / recording state model (`src/outputs.rs`: independent broadcast, record-to-disk,
+  archive, ISO, snapshot PNG metadata, recording history with explicit ms timestamps,
+  single-active multistream destination, JSON export; WC-M-23/WC-M-24)
+- [ ] output pipeline (encoders, destinations, presets wiring)
