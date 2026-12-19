@@ -129,3 +129,8 @@ yet close any `LS-Q`/`LV-Q` row above; the specs (`40-*`/`50-*`) remain the owne
   POST speedtest -> {length}); stats.json/legend.json local handlers have full args/response
   schemas (time_span_usec[3], points, units, range_max; legend system/outputs/names)
   (wirecast-state-schema.md).
+- LC-01: advanced by G1b — capture assemblies expose a 68-command WebSocket JSON protocol (8083 +
+  preview WS-media), 246 WCF duplex contract rows (ICaptureRecord/ITapeRecord/ICaptureProgram/IPush/
+  ITapeStitch + managers), 9 outbound HTTP calls to Source :15000; no Kestrel/REST servers in the
+  nupkg (18000/15000 servers remain outside) (capture-api-routes.tsv, capture-dto-fields.tsv,
+  capture-model-types.tsv, capture-api-schemas.md).
