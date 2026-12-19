@@ -33,6 +33,9 @@ pub struct OutputState {
     pub iso_record: bool,
     pub recording_path: Option<String>,
     pub recordings: Vec<Recording>,
+    /// Sidecar marker files written when a record run starts with a configured
+    /// `recording_path` (metadata-only recordings: no media pipeline exists).
+    pub recording_markers: Vec<String>,
     pub snapshots: Vec<String>,
     pub active_stream_destination: Option<String>,
     pub destinations: Vec<String>,
@@ -51,6 +54,7 @@ impl OutputState {
             iso_record: false,
             recording_path: None,
             recordings: Vec::new(),
+            recording_markers: Vec::new(),
             snapshots: Vec::new(),
             active_stream_destination: None,
             destinations: Vec::new(),
@@ -151,13 +155,18 @@ impl OutputState {
     /// `Create Snapshot`: record a PNG still of the live output. Metadata only —
     /// no image bytes are produced. Returns the stored file name (`name.png`).
     pub fn take_snapshot(&mut self, name: &str) -> String {
-        let file = if name.len() >= 4 && name.as_bytes()[name.len() - 4..].eq_ignore_ascii_case(b".png") {
+        let file = Self::snapshot_file_name(name);
+        self.snapshots.push(file.clone());
+        file
+    }
+
+    /// File name for a snapshot (`<name>.png`, `.png` appended unless present).
+    pub fn snapshot_file_name(name: &str) -> String {
+        if name.len() >= 4 && name.as_bytes()[name.len() - 4..].eq_ignore_ascii_case(b".png") {
             name.to_string()
         } else {
             format!("{name}.png")
-        };
-        self.snapshots.push(file.clone());
-        file
+        }
     }
 
     /// JSON export of the full output state.
@@ -176,6 +185,7 @@ impl OutputState {
                 "duration_ms": r.duration_ms(),
             })).collect::<Vec<_>>(),
             "snapshots": self.snapshots,
+            "recording_markers": self.recording_markers,
             "active_stream_destination": self.active_stream_destination,
             "destinations": self.destinations,
         })

@@ -7,8 +7,10 @@ pub mod http;
 pub mod http_server;
 pub mod latency;
 pub mod outputs;
+pub mod playlists;
 pub mod presets;
 pub mod settings;
+pub mod snapshot;
 pub mod tasks;
 pub mod transition;
 pub mod ui;
@@ -16,6 +18,7 @@ pub mod uri;
 pub mod xml;
 pub use document::{Asset, Document, Shot, DEFAULT_LAYERS, TRANSITION_SPEEDS};
 pub use outputs::{OutputState, Recording};
+pub use playlists::{default_playlists, Playlist};
 pub use transition::{speed_duration_ms, TransitionRunner, SPEED_DURATIONS_MS};
 
 /// FNV-1a 64-bit hash (the command-name hash function verified in the reference host,

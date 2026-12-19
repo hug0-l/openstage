@@ -110,9 +110,9 @@ Statistics document for the served document.
 
 | Member | Type | Meaning |
 |---|---|---|
-| `document` | object | `{ "title": string, "assets": integer, "shots": integer, "otherChildren": integer }` |
+| `document` | object | `{ "title": string, "assets": integer, "shots": integer, "otherChildren": integer, "rootAttrs": object }` |
 | `layers` | array of string | layer names in order (default 5 OpenStage layers) |
-| `shots` | array of object | one entry per shot in document order: `{ "id": 1-based integer, "name": string, "kind": string, "layer": 1-based integer \| null }` — `id` is the shot ID used by `switch` and by `preview`/`live` |
+| `shots` | array of object | one entry per shot in document order: `{ "id": 1-based integer, "name": string, "kind": string, "layer": 1-based integer \| null, "uniqueId": string, "media": string \| null, "mediaType": string \| null, "assetAttrs": object, "shotAttrs": object }` — `id` is the shot ID used by `switch`, playlists and `preview`/`live`; `media` is the asset `url` resolved by `Document::shot_media_path` (`null` when the shot has no media file and renders a generated slate) |
 | `preview` | array of integer \| null | per-layer preview shot IDs, 1-based, `null` if empty |
 | `live` | array of integer \| null | per-layer live shot IDs, 1-based, `null` if empty |
 | `autoLive` | boolean | document AutoLive flag |
@@ -120,12 +120,15 @@ Statistics document for the served document.
 | `transitionSpeeds` | array of object | `{ "speed": string, "durationMs": integer }` for all five speed tokens, in that order, from `transition::SPEED_DURATIONS_MS` (`2000, 1200, 800, 400, 150`) |
 | `activeTransition` | integer | active transition index (`1` or `2`) |
 | `audioMutedToSpeaker` | boolean | audio-muted-to-speaker flag |
+| `transitionSlots` | array of object | `{ "index": 1\|2, "name": "Transition N", "active": boolean }` — the two persisted transition slots (`activeTransition` is the active one) |
+| `playlists` | array of object | `{ "index": 1-based integer, "name": string, "shotIds": [1-based shot IDs], "count": integer }` — defaults are `Playlist 1` and `Playlist 2`, both empty |
+| `visibleLayers` | array of boolean | per-layer visibility flags from the document runtime state |
 
 Example for a freshly started `openstage serve 8789`:
 
 ```json
 {
-  "document": { "title": "OpenStage", "assets": 0, "shots": 0, "otherChildren": 0 },
+  "document": { "title": "OpenStage", "assets": 0, "shots": 0, "otherChildren": 0, "rootAttrs": { "version": "4" } },
   "layers": ["Title", "Foreground", "Normal", "Background", "Audio"],
   "shots": [],
   "preview": [null, null, null, null, null],
@@ -140,7 +143,16 @@ Example for a freshly started `openstage serve 8789`:
     { "speed": "fastest", "durationMs": 150 }
   ],
   "activeTransition": 1,
-  "audioMutedToSpeaker": false
+  "transitionSlots": [
+    { "index": 1, "name": "Transition 1", "active": true },
+    { "index": 2, "name": "Transition 2", "active": false }
+  ],
+  "audioMutedToSpeaker": false,
+  "playlists": [
+    { "index": 1, "name": "Playlist 1", "shotIds": [], "count": 0 },
+    { "index": 2, "name": "Playlist 2", "shotIds": [], "count": 0 }
+  ],
+  "visibleLayers": [true, true, true, true, true]
 }
 ```
 
@@ -160,76 +172,109 @@ changes only through the action endpoints.
 | `GET /` or `GET /index.html` | `text/html; charset=utf-8` | `ui/index.html` with `{{VERSION}}` replaced by the crate version |
 | `GET /ui/app.js` | `text/javascript; charset=utf-8` | `ui/app.js` |
 | `GET /ui/style.css` | `text/css; charset=utf-8` | `ui/style.css` |
+| `GET /api/v1/media?path=<file>` or `?shot=<id>` | by extension | local media bytes (`200`/`206`, see below) |
+| `GET /api/v1/settings` | `application/json` | live settings document (see [Settings API](#settings-api)) |
 
-The layout follows the original main-window structure (11-menu bar · Live/Preview workspace with
-a 6-tab Inspector · Shot Bin / Layers · status bar · two-pane Output Settings dialog) while using
+The layout follows the main-window structure (11-menu bar · Live/Preview workspace with
+a 6-tab Inspector · Shot Bin / Layers · status bar · two-pane Output Settings dialog) using
 only OpenStage-owned visuals, CSS, icons and copy — no vendor assets, fonts, stylesheets or
 localization files are embedded. Structural names below are compatibility identifiers.
 
 - **Top menu bar (11 menus)** — `File`, `Edit`, `Switch`, `Media`, `Output`, `Layout`,
-  `Replay+ISO`, `Social`, `Window`, `Help`, `Debug`. Wired items call existing flows:
-  - `File > Open…` focuses the `.wcst` path input; `File > Preferences` and
-    `Help > Keyboard Shortcuts` open the Preferences dialog.
-  - `Output > Output Settings…` opens the two-pane dialog; `Network Broadcast`, `Record To Disk`,
-    `Create Snapshot` and `Replay+ISO > Start All` (ISO toggle) call `output` actions.
-  - `Switch > Go`, `AutoLive` and `Transition Speed` (five speeds) call `switch` / `auto-live` /
-    `transition-speed`; `Edit > Move to Layer`, `Layout > Go to layer` select the active layer;
-    `Layout` display modes and `Full Screen` are wired client-side.
-  - `Help > About OpenStage` and `Window > Welcome to OpenStage` open the About dialog.
-  - Items that need unbuilt features are disabled and tagged `planned`; `Debug` is present as a
-    menu with all tools disabled ("not included in this build").
-- **Upper band** — left/centre **Live/Preview workspace**, right **Inspector**:
-  - *Status row*: `Stream` / `Record` / `ISO` state chips fed by `/api/v1/state/outputs`
-    (Record shows the live clock; clicking a chip opens Output Settings), display-state tabs
-    (`Live + Preview`, `Preview Only`, `Live Only`) and the **Highlight border** toggle (green
-    border for Preview, red for Program; persisted in `localStorage`).
-  - *Monitors*: **Preview** and **Program** side by side as dark stage placeholders. Preview
-    shows the selected layer's selected/queued shot; Program lists the live shots from
-    `stats.live` (click a line to select that layer).
-  - *Strips*: static **Preview** and **Master** audio level meters; a disabled **Preview media
-    transport** placeholder (previous / play / pause / next, timecode, scrub track).
-  - *Transition bar*: three transition selector slots (Transition 1–3, placeholders that can be
-    selected), the 5-step transition speed selector, the animated progress bar, the AutoLive
-    switch and the prominent **Go** button (`switch` for the selected layer/shot).
-  - *Inspector (6 tabs)*: `Shot`, `Video`, `Audio`, `Chroma`, `Motion`, `Misc`. The Shot tab is
-    populated from the loaded document (`stats.shots`: name, kind, layer, 1-based shot ID and
-    live/preview/selected state). The other five tabs show `—` / `n/a` placeholders and the note
-    "not available in this build".
-- **Lower band — Shot Bin / Layers** — tabs `Main Shot List`, `Playlist 1`, `Playlist 2`
-  (playlist tabs show a placeholder playlist editor). The main tab lists the five master layers
-  (`Title`, `Foreground`, `Normal`, `Background`, `Audio`) with their live/preview shot names,
-  per-layer shot chips and a Go button per layer. Clicking a chip selects the shot for the
-  Inspector and Preview; Go (main or per-layer) sends `switch`; with AutoLive on, clicking a chip
-  goes live immediately. Switching animates the transition bar and that layer's row for the
-  duration reported by `stats.transitionSpeeds`.
-- **Status bar (32 px, sticky bottom)** — document title, AutoLive, current transition speed,
-  compact latency summary (`target` / `drift`), connection status and version.
-- **Output Settings dialog (two-pane)** — opened from the top-bar **Output Settings** button,
-  `Output > Output Settings…`, or the status chips. Left pane: destination list from
-  `outputs.destinations` with the active destination highlighted and an `Add…` button that
-  focuses the add field. Right pane: detail editor for the selected destination (name,
-  destination, state, `Start broadcast` / `Stop broadcast`), the add-destination form
-  (`add-destination`), Record toggle + timer (`toggle-record`), ISO toggle (`iso-toggle`),
-  Snapshot (`snapshot`) and a Stop broadcast button.
-- **Preferences dialog** — 10-page navigation (`General`, `Canvas`, `Shot Display`, `Licenses`,
-  `Update`, `Shortcuts`, `Controllers`, `Advanced`, `Debug`, `Private`). General is read-only and
-  shows the document, AutoLive, transition speed and the latency governor values
-  (`targetLatencyMs`, `audioDelayMs`, `videoLeadsAudioMs`, `maxStepMs`); the other pages say
-  "not available in this build".
+  `Replay+ISO`, `Social`, `Window`, `Help`, `Debug`. Every item is wired to a real endpoint or
+  client-side view; there are no disabled `planned` entries.
+  - `File > Open…` focuses the `.wcst` path input; `File > Save` posts `save` (also `Ctrl+S`).
+  - `Edit` selects the previous/next layer and moves the selection to a layer;
+    `Layout > Go to layer` does the same. `Layout > Full Screen` uses the Fullscreen API.
+  - `Switch > Go`, transition slots 1/2 (`transition-slot`), `Transition Speed` (five speeds,
+    `transition-speed`) and `AutoLive` (`auto-live`) drive the document state.
+  - `Media > Previous/Play/Pause/Next` drive the preview media element (same as the transport).
+  - `Output` opens Output Settings, starts/stops broadcast, toggles recording, opens
+    `Show Recordings…`, creates a snapshot or sets the canvas default size (partial `settings`
+    update of `canvas.width/height`).
+  - `Replay+ISO > Toggle ISO Record` posts `iso-toggle`; `Social > Copy Output Status` copies the
+    current output/document summary JSON to the clipboard.
+  - `Window`/`Help` open About, Preferences and the Keyboard Shortcuts page; `Debug` opens the
+    Preferences › Debug log, refreshes state, copies diagnostics JSON and clears the event log.
+- **Upper band** — Live/Preview workspace and Inspector:
+  - *Status row*: `Stream` / `Record` / `ISO` chips fed by `/api/v1/state/outputs`, display-state
+    tabs (`Live + Preview`, `Preview Only`, `Live Only`) and the **Highlight border** toggle
+    (green Preview border / red Program border, persisted in `localStorage` and mirrored to
+    `settings.private.highlight_borders`).
+  - *Monitors*: Preview shows the selected/queued shot; Program shows the live shot (selected
+    layer's live shot first, otherwise the first live layer). When the shot's `media` path is an
+    image/video it is rendered as `<img>`/`<video>` through `/api/v1/media` (video is muted on
+    Program and metered through a zero-gain WebAudio node); audio-only media shows the slate with
+    a hidden `<audio>` element used by the transport; otherwise (or when a media file fails to
+    load) an OpenStage-generated inline SVG slate shows the shot name, kind and shot ID. Program
+    lists multi-layer live rows as compact selectable chips.
+  - *Transport*: previous / play / pause / next buttons, elapsed/total timecode and a clickable
+    seek track wired to the preview media element; previous/next step through the active
+    playlist (or all document shots on the Main tab) and select the shot for preview.
+  - *Audio strips*: Preview and Master meters are driven by a real `AnalyserNode`
+    (`getByteTimeDomainData` RMS) attached to the preview/program media elements; when nothing is
+    playing they render the measured zero level (no fake animation).
+  - *Transition bar*: two persisted transition slots (`activeTransition` from `stats.json`,
+    selected with `transition-slot`), the 5-step speed selector, the animated progress bar driven
+    by `stats.transitionSpeeds` / `durationMs`, the AutoLive switch and the **Go** button.
+  - *Inspector (6 tabs)*: `Shot`, `Video`, `Audio`, `Chroma`, `Motion`, `Misc`. All tabs render
+    live data for the inspected shot: base fields + media path + unique ID (Shot); media kind,
+    canvas default and asset attributes matching video keys (Video); governor audio delay/drift,
+    max step, muted-to-speaker and audio attributes (Audio); chroma/key attributes or the asset's
+    record (Chroma); transition speed, active slot, AutoLive and motion attributes (Motion); raw
+    shot node attributes, asset attributes and a JSON dump (Misc).
+- **Lower band — Shot Bin / Layers** — tabs `Main Shot List` plus one tab per playlist from
+  `stats.playlists` (with shot counts). The Main tab lists the master layers with live/preview
+  names, per-layer shot chips (media dot when the shot has a media path) and a Go button per
+  layer. Playlist tabs are a functional editor: `Add selected shot` appends the selected/preview
+  shot, picker chips add any document shot, chips select a shot or remove it (`×`), `Clear
+  playlist` empties the list (with a confirm dialog unless `private.confirm_clear_playlist` is
+  off), and a five-slot strip shows the next shots in order. Counts show total, unique and
+  currently live shots.
+- **Status bar** — document title, AutoLive, transition speed, compact latency summary
+  (`target` / `drift`), connection status and version.
+- **Output Settings dialog (two-pane)** — destination list/detail (`add-destination`,
+  `start-broadcast`, `stop-broadcast`), record-to-disk toggle + timer (`toggle-record`), ISO
+  toggle (`iso-toggle`), Snapshot (`snapshot`) and Stop broadcast. The record detail names the
+  active path or the default location; snapshot detail lists the most recent written files.
+- **Show Recordings dialog** — real recording history from `outputs.recordings` (path, start,
+  stop, duration, active flag), marker manifests from `outputs.recordingMarkers`, and the
+  written snapshot files with an `Open PNG` link through `/api/v1/media`.
+- **Preferences dialog (10 functional pages)** — `General` (edit `fixed_latency_ms`,
+  `snapshots_dir`, `auto_live_on_by_default`, `hide_unlicensed_features`), `Canvas`
+  (`canvas.width/height/fps` + presets), `Shot Display` (`shot_display` flags that change shot
+  numbers, layer number badges and compact Shot Bin spacing), `Licenses` (Apache-2.0 community
+  edition facts from `/api/v1/settings`), `Update` (version, "not configured" update source,
+  `Check for updates` button which re-reads `/api/v1/settings` and performs no network request),
+  `Shortcuts` (the active keyboard shortcut table), `Controllers` (built-in keyboard controller
+  mapping; MIDI/PTZ/USB listed as not connected), `Advanced` (diagnostics JSON with refresh/copy),
+  `Debug` (feed/poll counters, media and audio state, bounded event log) and `Private` (local
+  flags `remember_selection`, `highlight_borders`, `confirm_clear_playlist`).
 - **About dialog** — version, server address, session, document summary and feed state.
-- **Footer** — collapsible raw JSON viewer of `stats`, `latency`, `streaming`, `speedtest` and
-  `outputs`.
+- **Footer** — collapsible raw JSON viewer of `stats`, `latency`, `streaming`, `speedtest`,
+  `outputs` and `settings`.
+
+Active keyboard shortcuts (ignored while typing in a form field or when a dialog is open):
+`G` Go, `1`/`2` transition slot, `Space` play/pause preview media, `R` toggle record, `S`
+snapshot, `I` ISO toggle, `F` full screen, `Ctrl+S` save, `Alt+↑`/`Alt+↓` previous/next layer,
+`?` open the Shortcuts page, `Esc` close menu/dialog.
 
 The action endpoints mutate server state and the server is loopback-only; it sends no CORS
 headers, so browsers block cross-origin JSON `POST`s (preflight is not answered). Any other local
 process that can reach the loopback port can call the endpoints, as with the state routes.
+`GET /api/v1/media` also reads local files by path (limited by extension to image / video / audio
+types), so the loopback port should be treated as local-only just like the rest of the API.
 
 ## Action endpoints (POST)
 
 All action endpoints share the prefix `/api/v1/actions/`, expect a JSON object body, and return
 `200` with a JSON object containing `"ok": true`, `"action"` and the resulting state
 (`stats` = `/api/v1/stats.json` document, `outputs` = `/api/v1/state/outputs` document). On
-failure they return a `4xx` status with `{"error": "..."}` and leave state unchanged.
+failure they return a `4xx`/`5xx` status with `{"error": "..."}` and leave state unchanged
+(`500` is only used for filesystem write failures such as an unwritable snapshots directory or
+recording marker path). Endpoints: `open`, `save`, `switch`, `auto-live`, `transition-speed`,
+`transition-slot`, `output`, `settings`, `playlist-add-shot`, `playlist-remove-shot`,
+`playlist-clear`.
 
 ### `POST /api/v1/actions/open`
 
@@ -279,9 +324,9 @@ Body: `{"action": "<name>", ...}` where `action` is one of the `OutputState` ope
 | `add-destination` | `"destination": string` (required) | `OutputState::add_destination`; `200` adds `"destination"`; `400` when missing/empty, `409` when already registered |
 | `start-broadcast` | `"destination": string` (required) | `OutputState::start_broadcast`; destination must have been added first, otherwise `409`. Single-active rule: replaces the active destination. Adds `"destination"`; `outputs.broadcast` is `true` |
 | `stop-broadcast` | — | `OutputState::stop_broadcast`; broadcast stops and `activeDestination` becomes `null`; recording is untouched |
-| `toggle-record` | `"time_ms": u64` (optional) | `OutputState::toggle_record(time_ms)`. When `time_ms` is omitted the server clock in ms since server-state creation is used (same clock as `qpcTimestamp / 1e6`). Adds `"recordToDisk"` (new value) and `"timeMs"`; `outputs.activeRecording` is `{ "path", "startedMs" }` while recording |
+| `toggle-record` | `"time_ms": u64` (optional) | `OutputState::toggle_record(time_ms)`. When `time_ms` is omitted the server clock in ms since server-state creation is used (same clock as `qpcTimestamp / 1e6`). Adds `"recordToDisk"` (new value), `"timeMs"` and `"marker"`. When a run starts while `recording_path` is set, a JSON marker manifest is written (`<path>.openstage.json` for a file-style path or `<path>/recording_NNN.openstage.json` for a directory-style path), listed in `outputs.recordingMarkers`; no media is encoded. `outputs.activeRecording` is `{ "path", "startedMs" }` while recording and `outputs.recordings` keeps the full history |
 | `iso-toggle` | — | `OutputState::toggle_iso`; adds `"isoRecord"` (new value) |
-| `snapshot` | `"name": string` (optional) | `OutputState::take_snapshot(name)`; default name `snapshot_<n>`; `.png` is appended unless already present. Adds `"snapshot"` (stored file name) |
+| `snapshot` | `"name": string` (optional) | Renders a generated PNG slate (gradient, accent bars seeded from document/name/time, title, timecode and live shot names) into `settings.snapshots_dir`; default name `snapshot_<n>`, `.png` appended unless already present. Adds `"snapshot"` (full written path, also appended to `outputs.snapshots`), `"file"` (file name), `"dir"`, `"bytes"`, `"width"`, `"height"`. `409`/`400` name validation errors; `500` when the file cannot be written (nothing is recorded in `outputs.snapshots`). |
 
 Example:
 
@@ -312,6 +357,78 @@ POST /api/v1/actions/output
 
 Unknown `output` actions return `400`. Broadcast and record-to-disk remain independent toggles.
 
+### `POST /api/v1/actions/save`
+
+Body: `{}` or `{"path": "<file.wcst>"}`. Serialises the open document with
+`Document::to_wcst_string()` and writes it to the loaded path (the path remembered from the last
+`open`/`save`) or to the explicit `path`, which then becomes the loaded path (parent directories
+are created). Response: `{"ok": true, "action": "save", "path": "...", "bytes": n, "stats": {...},
+"outputs": {...}}`. Errors: `400` empty/non-string `path`; `409` when no path is known;
+`500` write failure.
+
+### `POST /api/v1/actions/transition-slot`
+
+Body: `{"index": 1|2}` — sets `Document::active_transition_index`. Response:
+`{"ok": true, "action": "transition-slot", "index": 2, "activeTransition": 2, "stats": {...},
+"outputs": {...}}`; `stats.activeTransition` and `stats.transitionSlots` reflect the selection.
+Any other value returns `400`.
+
+### `POST /api/v1/actions/settings`
+
+Partial settings update. Body: any non-empty subset of `fixed_latency_ms` (finite number ≥ 0),
+`snapshots_dir` (non-empty string), `auto_live_on_by_default` (bool),
+`hide_unlicensed_features` (bool), `canvas` (`width`/`height` 16–7680, `fps` 1–120),
+`shot_display` (`show_shot_numbers`, `show_layer_badges`, `compact_cards`), `private`
+(`remember_selection`, `highlight_borders`, `confirm_clear_playlist`). Unknown or read-only
+members (`http_port`) and wrong-typed/out-of-range values reject the whole patch with `400` and
+leave the settings unchanged. On success the changes apply live (the latency governor target and
+`open` AutoLive behaviour update immediately) and, when a settings file path is configured
+(`OPENSTAGE_SETTINGS_PATH`), the file is rewritten. Response: `{"ok": true, "action": "settings",
+"applied": ["fixed_latency_ms", ...], "settings": {full settings object}, "outputs": {...}}`.
+
+### `POST /api/v1/actions/playlist-add-shot` / `playlist-remove-shot` / `playlist-clear`
+
+- `playlist-add-shot` body `{"playlist": <1-based index | name>, "shot": <1-based shot id>}` —
+  appends the shot id to the playlist (duplicates allowed; `shot` must be an existing shot of the
+  open document). `400` bad/missing fields or out-of-range shot; `404` unknown playlist.
+- `playlist-remove-shot` — same body; removes the first occurrence; `404` when the shot is not in
+  the playlist.
+- `playlist-clear` body `{"playlist": ...}` — empties the playlist.
+
+Each response is `{"ok": true, "action": "...", "playlist": {"index", "name", "shotIds",
+"count"}, "playlists": [...all playlists...], "stats": {...}, "outputs": {...}}`.
+`open` resets both playlists to empty `Playlist 1` / `Playlist 2`.
+
+## Media endpoint (`GET /api/v1/media`)
+
+Serves local image / video / audio files referenced by shots, with byte-range support.
+
+- `GET /api/v1/media?path=<url-encoded absolute or relative file path>` — serve that file.
+- `GET /api/v1/media?shot=<1-based shot id>` — resolve the shot's asset `url` through
+  `Document::shot_media_path` and serve it (`404` when the shot has no media path).
+
+The content type is chosen by file extension: `png`, `jpg`/`jpeg`, `gif`, `webp`, `bmp`, `svg`,
+`avif`, `ico` (images); `mp4`/`m4v`, `webm`, `ogv`, `mov`, `mkv`, `ts` (video); `mp3`, `wav`,
+`ogg`/`oga`, `m4a`/`aac`, `flac` (audio). Other extensions, missing files, unreadable files and
+shots without a media path return `404` JSON. Missing/empty parameters return `400`.
+
+Responses carry `Accept-Ranges: bytes`. Without a `Range` header the full body is returned as
+`200`. A single `Range: bytes=<start>-<end> | <start>- | -<suffix>` header returns `206 Partial
+Content` with `Content-Range: bytes <start>-<end>/<total>` and a sliced body; malformed or
+unsatisfiable ranges (including any range on an empty file) return `416` with
+`Content-Range: bytes */<total>`. Non-`bytes` range units are ignored (`200` full body).
+
+## Settings API
+
+`GET /api/v1/settings` returns the live settings document for the running server. Top-level
+members are the same as the settings file, plus read-only information used by the Preferences
+pages: `version` (crate version), `license` (`"Apache-2.0"`), `edition` (`"community"`),
+`update_source` (`null` — no update source is configured and OpenStage performs no background
+network requests), `settings_file` (path when settings updates are persisted, otherwise `null`),
+`latency` (`{targetLatencyMs, audioDelayMs, maxStepMs, videoLeadsAudioMs}` from the live
+governor) and `documentPath` (loaded `.wcst` path or `null`). `POST` on this route returns
+`405` with `Allow: GET`; updates go through `POST /api/v1/actions/settings`.
+
 ## Settings file
 
 Location: `%APPDATA%\OpenStage\settings.json`, or the path in `OPENSTAGE_SETTINGS_PATH` when
@@ -325,7 +442,10 @@ or out-of-range members are rejected as an error (a missing file gives defaults;
 | `snapshots_dir` | non-empty string | `"snapshots"` | directory for still snapshots |
 | `auto_live_on_by_default` | boolean | `false` | enable AutoLive when a document is opened (applied by `openstage serve`'s `open` action) |
 | `hide_unlicensed_features` | boolean | `false` | hide features not licensed under OpenStage's own licence model |
-| `http_port` | integer 0–65535 \| null | `null` | optional default port for `openstage serve` |
+| `http_port` | integer 0–65535 \| null | `null` | optional default port for `openstage serve` (read-only at runtime) |
+| `canvas` | object | `{"width":1280,"height":720,"fps":30}` | default canvas geometry (snapshot slate aspect, GUI canvas prefs); width/height 16–7680, fps 1–120 |
+| `shot_display` | object | `{"show_shot_numbers":true,"show_layer_badges":true,"compact_cards":false}` | Shot Bin display defaults applied by the Web GUI |
+| `private` | object | `{"remember_selection":false,"highlight_borders":false,"confirm_clear_playlist":true}` | local-only GUI flags |
 
 ```json
 {
@@ -333,9 +453,16 @@ or out-of-range members are rejected as an error (a missing file gives defaults;
   "snapshots_dir": "snapshots",
   "auto_live_on_by_default": false,
   "hide_unlicensed_features": false,
-  "http_port": null
+  "http_port": null,
+  "canvas": { "width": 1280, "height": 720, "fps": 30 },
+  "shot_display": { "show_shot_numbers": true, "show_layer_badges": true, "compact_cards": false },
+  "private": { "remember_selection": false, "highlight_borders": false, "confirm_clear_playlist": true }
 }
 ```
+
+Settings updates from `POST /api/v1/actions/settings` are applied live in memory. When the
+`OPENSTAGE_SETTINGS_PATH` environment variable names a file, the server also rewrites that file
+on every successful update; otherwise the settings file on disk is only read at startup.
 
 ## `GET /api/v1/state/outputs` (added 2026-12-19)
 
@@ -352,9 +479,15 @@ OpenStage-owned member set for the outputs/recording state model (`OutputState`)
   "destinations": [],
   "activeRecording": null,
   "recordingCount": 0,
+  "recordings": [],
+  "recordingMarkers": [],
   "snapshots": []
 }
 ```
 
 `activeRecording` is `{ "path": string|null, "startedMs": uint }` while a record run is open.
+`recordings` lists every run as `{ "path", "startedMs", "stoppedMs", "active", "durationMs" }`;
+`recordingMarkers` lists the sidecar marker files written when a run started with a configured
+`recording_path`; `snapshots` lists the real paths of PNG snapshot files written to
+`settings.snapshots_dir` (not just file names).
 `broadcast` and `recordToDisk` are independent; at most one destination is active at a time.

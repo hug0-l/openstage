@@ -14,6 +14,7 @@
 //! [`LatencyGovernor`] configured from `settings.fixed_latency_ms`.
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -24,8 +25,9 @@ use serde_json::{json, Value};
 use crate::actions;
 use crate::automation::App;
 use crate::document::Document;
-use crate::http;
+use crate::http::{self, stats_json};
 use crate::latency::LatencyGovernor;
+use crate::playlists::{default_playlists, Playlist};
 use crate::settings::Settings;
 use crate::ui;
 
@@ -80,21 +82,70 @@ pub struct ServerState {
     pub config: ServerConfig,
     /// Source/task worker lifecycle state (`GET /api/v1/state/tasks`, `POST /api/v1/actions/task`).
     pub tasks: crate::tasks::TaskManager,
+    /// Live preferences (initialised from the settings file; editable through
+    /// `POST /api/v1/actions/settings`, effective immediately).
+    pub settings: Settings,
+    /// Playlists for the open document (`Playlist 1`, `Playlist 2` by default).
+    pub playlists: Vec<Playlist>,
+    /// Filesystem path the current document was opened from / last saved to.
+    pub doc_path: Option<String>,
+    /// When set, settings updates are persisted to this JSON file.
+    settings_path: Option<PathBuf>,
     started: Instant,
-    /// `settings.auto_live_on_by_default`, applied when `open` loads a document.
-    auto_live_on_open: bool,
 }
 
 impl ServerState {
     pub fn new(settings: &Settings, config: ServerConfig) -> Self {
+        Self::with_settings_path(settings, config, None)
+    }
+
+    /// Build state that also persists settings updates to `settings_path`.
+    pub fn with_settings_path(settings: &Settings, config: ServerConfig, settings_path: Option<PathBuf>) -> Self {
         Self {
             app: default_app(),
             governor: LatencyGovernor::new(settings.fixed_latency_ms),
             config,
             tasks: crate::tasks::TaskManager::new(5_000),
+            settings: settings.clone(),
+            playlists: default_playlists(),
+            doc_path: None,
+            settings_path,
             started: Instant::now(),
-            auto_live_on_open: settings.auto_live_on_by_default,
         }
+    }
+
+    /// `/api/v1/settings` document: the full settings JSON plus read-only
+    /// information for the Preferences pages (version, licence, update source,
+    /// settings-file location, live governor values and document path).
+    pub fn settings_json(&self) -> Value {
+        let mut value = self.settings.to_json();
+        if let Value::Object(map) = &mut value {
+            map.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
+            map.insert("license".into(), json!("Apache-2.0"));
+            map.insert("edition".into(), json!("community"));
+            map.insert("update_source".into(), Value::Null);
+            map.insert(
+                "settings_file".into(),
+                json!(self.settings_path.as_ref().map(|p| p.to_string_lossy().into_owned())),
+            );
+            map.insert(
+                "latency".into(),
+                json!({
+                    "targetLatencyMs": self.governor.target_ms,
+                    "audioDelayMs": self.governor.audio_delay_ms,
+                    "maxStepMs": self.governor.max_step_ms,
+                    "videoLeadsAudioMs": self.governor.drift_ms(self.governor.target_ms, 0.0),
+                }),
+            );
+            map.insert("documentPath".into(), json!(self.doc_path));
+        }
+        value
+    }
+
+    /// Let the governor and open document reflect the live settings (called
+    /// after any settings update and before state requests).
+    fn sync_live_settings(&mut self) {
+        self.governor.target_ms = self.settings.fixed_latency_ms;
     }
 
     /// Combine the HTTP method/path with the state and delegate to [`http::route`].
@@ -107,11 +158,29 @@ impl ServerState {
             }
             return (405, json!({ "error": "method not allowed" }));
         }
+        if clean == "/api/v1/settings" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (200, self.settings_json());
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
+        if clean == "/api/v1/stats.json" {
+            if !method.eq_ignore_ascii_case("GET") {
+                return (405, json!({ "error": "method not allowed" }));
+            }
+            return match self.app.documents.first() {
+                Some(doc) => (200, stats_json(doc, &self.playlists)),
+                None => (409, json!({ "error": "no document open" })),
+            };
+        }
         let ns = self.started.elapsed().as_nanos();
         let qpc = ns.min(u64::MAX as u128) as u64;
+        // The live governor target always mirrors the current settings.
+        let mut governor = self.governor.clone();
+        governor.target_ms = self.settings.fixed_latency_ms;
         http::route(
             &self.app,
-            &self.governor,
+            &governor,
             method,
             path,
             &self.config.session_id,
@@ -129,15 +198,26 @@ impl ServerState {
     }
 
     /// Route a `POST /api/v1/actions/*` request (body already read).
-    /// Returns `(status, json_body)`. Non-action paths return `405` when they
-    /// look like action paths, `404` otherwise.
+    /// Returns `(status, json_body)`. Non-action paths return `404`.
     pub fn handle_post(&mut self, path: &str, body: &[u8]) -> (u16, Value) {
         let clean = path.split('?').next().unwrap_or(path);
         if !actions::is_action_path(clean) {
             return (404, json!({ "error": "not found" }));
         }
         let now_ms = self.now_ms();
-        actions::route(&mut self.app, clean, body, now_ms, self.auto_live_on_open)
+        let result = {
+            let mut session = actions::Session {
+                app: &mut self.app,
+                settings: &mut self.settings,
+                playlists: &mut self.playlists,
+                doc_path: &mut self.doc_path,
+                persist_settings: self.settings_path.as_deref(),
+                now_ms,
+            };
+            actions::route_session(&mut session, clean, body)
+        };
+        self.sync_live_settings();
+        result
     }
 
     /// Full request dispatch used by the TCP server: embedded GUI assets on
@@ -203,24 +283,84 @@ impl ServerState {
         }
     }
 
+    /// Route a GET `/api/v1/media?path=<file>` (or `?shot=<1-based id>`) request.
+    /// Serves local image/video/audio files referenced by shots with `GET`/`206`
+    /// byte-range support; unknown types or unreadable files return `404`.
+    fn handle_media(&self, target: &str, range_header: Option<&str>) -> ServerResponse {
+        let error = |status: u16, msg: String| ServerResponse::json(status, &json!({ "error": msg }), None);
+        let path = if let Some(raw) = query_param(target, "path") {
+            let p = raw.trim().to_string();
+            if p.is_empty() {
+                return error(400, "'path' must not be empty".into());
+            }
+            p
+        } else if let Some(shot_raw) = query_param(target, "shot") {
+            let shot_id = match shot_raw.trim().parse::<u32>() {
+                Ok(n) if n >= 1 => n,
+                _ => return error(400, "'shot' must be a positive 1-based shot id".into()),
+            };
+            let Some(doc) = self.app.documents.first() else {
+                return error(404, "no document open".into());
+            };
+            match doc.shot_media_path(shot_id) {
+                Some(p) => p,
+                None => return error(404, format!("shot {shot_id} has no media path")),
+            }
+        } else {
+            return error(400, "query parameter 'path' or 'shot' is required".into());
+        };
+
+        let Some(content_type) = media_content_type(&path) else {
+            return error(404, format!("unsupported media type for '{path}'"));
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => return error(404, format!("cannot read media '{path}': {e}")),
+        };
+        let total = bytes.len() as u64;
+        if let Some(header) = range_header {
+            match parse_range(header, total) {
+                Ok(Some((start, end))) => {
+                    let slice = bytes[start as usize..=end as usize].to_vec();
+                    return ServerResponse::new(206, content_type, slice, None)
+                        .with_header("Accept-Ranges", "bytes")
+                        .with_header("Content-Range", format!("bytes {start}-{end}/{total}"));
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    return ServerResponse::json(416, &json!({ "error": "range not satisfiable" }), None)
+                        .with_header("Content-Range", format!("bytes */{total}"));
+                }
+            }
+        }
+        ServerResponse::new(200, content_type, bytes, None).with_header("Accept-Ranges", "bytes")
+    }
+
     pub fn handle_request(&mut self, method: &str, target: &str, body: &[u8]) -> ServerResponse {
+        self.handle_request_with_range(method, target, None, body)
+    }
+
+    /// Full request dispatch with an optional HTTP `Range` header value.
+    pub fn handle_request_with_range(
+        &mut self,
+        method: &str,
+        target: &str,
+        range_header: Option<&str>,
+        body: &[u8],
+    ) -> ServerResponse {
         let clean = target.split('?').next().unwrap_or(target);
         let method = method.to_ascii_uppercase();
         match method.as_str() {
             "GET" => {
-                if clean == "/api/v1/actions/task" {
-                    return ServerResponse::json(
-                        405,
-                        &json!({ "error": "method not allowed" }),
-                        Some("POST"),
-                    );
-                }
                 if actions::is_action_path(clean) {
                     return ServerResponse::json(
                         405,
                         &json!({ "error": "method not allowed" }),
                         Some("POST"),
                     );
+                }
+                if clean == "/api/v1/media" {
+                    return self.handle_media(target, range_header);
                 }
                 if let Some(asset) = ui::asset(clean) {
                     return ServerResponse::new(200, asset.content_type, asset.body.into_bytes(), None);
@@ -251,6 +391,117 @@ impl ServerState {
     }
 }
 
+/// Content type for a local media file by extension (`None` = not a supported
+/// image / video / audio type). Used by `GET /api/v1/media`.
+pub fn media_content_type(path: &str) -> Option<&'static str> {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let (_, ext) = file.rsplit_once('.')?;
+    Some(match ext.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "ogv" => "video/ogg",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "ts" => "video/mp2t",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" => "audio/ogg",
+        "m4a" | "aac" => "audio/mp4",
+        "flac" => "audio/flac",
+        _ => return None,
+    })
+}
+
+/// Percent-decode a query-string component (`+` becomes a space).
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hi, lo) {
+                    out.push((h * 16 + l) as u8);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// First value of query parameter `key` in `target` (decoded), if present.
+pub fn query_param(target: &str, key: &str) -> Option<String> {
+    let (_, query) = target.split_once('?')?;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if percent_decode(k) == key {
+            return Some(percent_decode(v));
+        }
+    }
+    None
+}
+
+/// Parse a single-range `Range: bytes=<start>-<end>` header against a resource
+/// of `total` bytes. `Ok(None)` = unit is not `bytes` (serve the full body);
+/// `Err(())` = malformed or unsatisfiable range (respond `416`).
+pub fn parse_range(header: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
+    let header = header.trim();
+    let (unit, specs) = header.split_once('=').ok_or(())?;
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return Ok(None);
+    }
+    let spec = specs.split(',').next().unwrap_or("").trim();
+    let (start_raw, end_raw) = spec.split_once('-').ok_or(())?;
+    let start_raw = start_raw.trim();
+    let end_raw = end_raw.trim();
+    if total == 0 {
+        return Err(());
+    }
+    if start_raw.is_empty() {
+        let suffix: u64 = end_raw.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total.saturating_sub(suffix);
+        return Ok(Some((start, total - 1)));
+    }
+    let start: u64 = start_raw.parse().map_err(|_| ())?;
+    if start >= total {
+        return Err(());
+    }
+    let end = if end_raw.is_empty() {
+        total - 1
+    } else {
+        end_raw.parse::<u64>().map_err(|_| ())?.min(total - 1)
+    };
+    if start > end {
+        return Err(());
+    }
+    Ok(Some((start, end)))
+}
+
 /// One HTTP response produced by [`ServerState::handle_request`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerResponse {
@@ -259,11 +510,26 @@ pub struct ServerResponse {
     pub body: Vec<u8>,
     /// Value of the `Allow` header (only written for `405`).
     pub allow: Option<&'static str>,
+    /// Additional response headers (e.g. `Accept-Ranges`, `Content-Range`).
+    pub headers: Vec<(String, String)>,
 }
 
 impl ServerResponse {
     pub fn new(status: u16, content_type: &'static str, body: Vec<u8>, allow: Option<&'static str>) -> Self {
-        Self { status, content_type, body, allow }
+        Self { status, content_type, body, allow, headers: Vec::new() }
+    }
+
+    /// Attach an extra response header (builder style).
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 
     fn json(status: u16, value: &Value, allow: Option<&'static str>) -> Self {
@@ -301,7 +567,13 @@ impl HttpServer {
         let _ = listener.set_nonblocking(true);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
-        let state = Arc::new(Mutex::new(ServerState::new(settings, config)));
+        // Only persist settings updates when an explicit settings path is
+        // configured (portable installs / tests); otherwise the operator-owned
+        // settings file is read-only for the running server.
+        let persist = std::env::var_os(crate::settings::SETTINGS_PATH_ENV)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let state = Arc::new(Mutex::new(ServerState::with_settings_path(settings, config, persist)));
         let handle = thread::spawn(move || {
             while !stop_thread.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -355,17 +627,18 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<ServerState>>) {
     };
     let response = {
         let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.handle_request(&request.method, &request.target, &request.body)
+        guard.handle_request_with_range(&request.method, &request.target, request.range.as_deref(), &request.body)
     };
     let _ = write_response(&mut stream, &response);
 }
 
-/// A parsed HTTP request (request line + body; headers other than
-/// `Content-Length` are ignored).
+/// A parsed HTTP request (request line, `Range` header and body; headers other
+/// than `Content-Length` / `Range` are ignored).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RawRequest {
     method: String,
     target: String,
+    range: Option<String>,
     body: Vec<u8>,
 }
 
@@ -425,7 +698,23 @@ fn read_request(stream: &mut TcpStream) -> ReadOutcome {
         return ReadOutcome::BadRequest;
     };
     let body_end = (hl + content_length).min(buf.len());
-    ReadOutcome::Request(RawRequest { method, target, body: buf[hl..body_end].to_vec() })
+    let range = parse_range_header(&head_text);
+    ReadOutcome::Request(RawRequest { method, target, range, body: buf[hl..body_end].to_vec() })
+}
+
+/// Extract the `Range` request header value, if present.
+fn parse_range_header(head: &str) -> Option<String> {
+    for line in head.lines().skip(1) {
+        let line = line.trim_end_matches('\r');
+        let Some((name, value)) = line.split_once(':') else { continue };
+        if name.trim().eq_ignore_ascii_case("range") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn find_head_end(buf: &[u8]) -> Option<usize> {
@@ -473,11 +762,14 @@ pub fn parse_request_line(head: &str) -> Option<(String, String)> {
 fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        206 => "Partial Content",
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Payload Too Large",
+        416 => "Range Not Satisfiable",
+        500 => "Internal Server Error",
         _ => "OK",
     }
 }
@@ -492,6 +784,9 @@ fn write_response(stream: &mut TcpStream, resp: &ServerResponse) -> std::io::Res
     );
     if resp.status == 405 {
         head.push_str(&format!("Allow: {}\r\n", resp.allow.unwrap_or("GET")));
+    }
+    for (name, value) in &resp.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;

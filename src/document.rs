@@ -126,6 +126,29 @@ impl Document {
         self.shots.iter().position(|s| s.unique_id == uid)
     }
 
+    /// Asset referenced by a shot (`shot.unique_id == asset.unique_id`).
+    pub fn asset_for_shot(&self, shot_index: usize) -> Option<&Asset> {
+        let shot = self.shots.get(shot_index)?;
+        self.assets.iter().find(|a| a.unique_id == shot.unique_id)
+    }
+
+    /// Local media file path attached to a 1-based shot ID, when the shot's
+    /// asset carries a non-empty `url` attribute (as written by
+    /// `add_shot_with_media` / `.wcst` assets). `None` for unknown shots or
+    /// asset-less shots — callers show a generated slate instead.
+    pub fn shot_media_path(&self, shot_id_1based: u32) -> Option<String> {
+        if shot_id_1based == 0 { return None; }
+        let idx = (shot_id_1based - 1) as usize;
+        if idx >= self.shots.len() { return None; }
+        let asset = self.asset_for_shot(idx)?;
+        let url = asset
+            .url
+            .as_deref()
+            .or_else(|| asset.attrs.iter().find(|(k, _)| k == "url").map(|(_, v)| v.as_str()))?;
+        let trimmed = url.trim();
+        if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+    }
+
     /// `AddShotWithMedia`: create a shot/asset pair on a layer. Returns shot index.
     pub fn add_shot_with_media(&mut self, layer_1_based: u32, filepath: &str) -> usize {
         let name = filepath.rsplit(['/', '\\']).next().unwrap_or(filepath).to_string();

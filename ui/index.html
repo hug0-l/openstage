@@ -16,32 +16,18 @@
       <div class="menu" data-menu="file">
         <button class="menu-btn" type="button" aria-haspopup="true" aria-expanded="false" data-menu-btn="file">File</button>
         <div class="menu-drop" role="menu" aria-label="File">
-          <button class="menu-item" role="menuitem" type="button" disabled><span>New…</span><span class="menu-tag">planned</span></button>
           <button class="menu-item" role="menuitem" type="button" data-cmd="focus-open"><span>Open…</span><span class="menu-hint">.wcst</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Open Recent</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Import Media…</span><span class="menu-tag">planned</span></button>
-          <div class="menu-sep" role="separator"></div>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Save</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Save As…</span><span class="menu-tag">planned</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="save"><span>Save</span><span class="menu-hint">Ctrl+S</span></button>
           <div class="menu-sep" role="separator"></div>
           <button class="menu-item" role="menuitem" type="button" data-cmd="preferences"><span>Preferences</span><span class="menu-hint">Settings</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Exit</span><span class="menu-tag">planned</span></button>
         </div>
       </div>
 
       <div class="menu" data-menu="edit">
         <button class="menu-btn" type="button" aria-haspopup="true" aria-expanded="false" data-menu-btn="edit">Edit</button>
         <div class="menu-drop" role="menu" aria-label="Edit">
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Undo</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Redo</span><span class="menu-tag">planned</span></button>
-          <div class="menu-sep" role="separator"></div>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Cut</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Copy</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Paste</span><span class="menu-tag">planned</span></button>
-          <div class="menu-sep" role="separator"></div>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Rename Shot…</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Duplicate Shot</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Delete Shot</span><span class="menu-tag">planned</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="layer-prev"><span>Select Previous Layer</span><span class="menu-hint">Alt+↑</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="layer-next"><span>Select Next Layer</span><span class="menu-hint">Alt+↓</span></button>
           <div class="menu-sep" role="separator"></div>
           <div class="menu-sub-wrap">
             <button class="menu-sub-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span>Move to Layer</span><span class="menu-arrow" aria-hidden="true">›</span></button>
@@ -59,10 +45,9 @@
       <div class="menu" data-menu="switch">
         <button class="menu-btn" type="button" aria-haspopup="true" aria-expanded="false" data-menu-btn="switch">Switch</button>
         <div class="menu-drop" role="menu" aria-label="Switch">
-          <button class="menu-item" role="menuitem" type="button" data-cmd="go"><span>Go</span><span class="menu-hint">Take live</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Cut</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Smooth</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Transition 3</span><span class="menu-tag">planned</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="go"><span>Go</span><span class="menu-hint">Take live · G</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="slot:1"><span>Transition Slot 1</span><span class="menu-hint">Key 1</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="slot:2"><span>Transition Slot 2</span><span class="menu-hint">Key 2</span></button>
           <div class="menu-sep" role="separator"></div>
           <div class="menu-sub-wrap">
             <button class="menu-sub-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span>Transition Speed</span><span class="menu-arrow" aria-hidden="true">›</span></button>
@@ -76,28 +61,16 @@
           </div>
           <div class="menu-sep" role="separator"></div>
           <button class="menu-item" role="menuitem" type="button" data-cmd="auto-live-toggle"><span>AutoLive</span><span class="menu-hint" id="menu-autolive-state">Off</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Live/Preview Swap</span><span class="menu-tag">planned</span></button>
-          <div class="menu-sub-wrap">
-            <button class="menu-sub-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span>Layer Visibility</span><span class="menu-arrow" aria-hidden="true">›</span></button>
-            <div class="menu-sub" role="menu" aria-label="Layer Visibility">
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Title</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Foreground</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Normal</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Background</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Audio</span><span class="menu-tag">planned</span></button>
-            </div>
-          </div>
         </div>
       </div>
 
       <div class="menu" data-menu="media">
         <button class="menu-btn" type="button" aria-haspopup="true" aria-expanded="false" data-menu-btn="media">Media</button>
         <div class="menu-drop" role="menu" aria-label="Media">
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Start Playing All Movies</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Pause All Movies</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Shuffle Playlist</span><span class="menu-tag">planned</span></button>
-          <div class="menu-sep" role="separator"></div>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Show Asset Manager</span><span class="menu-tag">planned</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="media-prev"><span>Previous Shot</span><span class="menu-hint">Then preview</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="media-play"><span>Play Preview Media</span><span class="menu-hint">Space</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="media-pause"><span>Pause Preview Media</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="media-next"><span>Next Shot</span><span class="menu-hint">Then preview</span></button>
         </div>
       </div>
 
@@ -107,20 +80,19 @@
           <button class="menu-item" role="menuitem" type="button" data-cmd="output-settings"><span>Output Settings…</span><span class="menu-hint">Destinations</span></button>
           <div class="menu-sep" role="separator"></div>
           <button class="menu-item" role="menuitem" type="button" data-cmd="broadcast-smart"><span>Network Broadcast</span><span class="menu-hint">Start / Stop</span></button>
-          <button class="menu-item" role="menuitem" type="button" data-cmd="toggle-record"><span>Record To Disk</span><span class="menu-hint">Toggle</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Show Recordings</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" data-cmd="snapshot"><span>Create Snapshot</span><span class="menu-hint">PNG</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="toggle-record"><span>Record To Disk</span><span class="menu-hint">Toggle · R</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="show-recordings"><span>Show Recordings…</span><span class="menu-hint">Log</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="snapshot"><span>Create Snapshot</span><span class="menu-hint">PNG · S</span></button>
           <div class="menu-sep" role="separator"></div>
           <div class="menu-sub-wrap">
             <button class="menu-sub-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span>Canvas Size</span><span class="menu-arrow" aria-hidden="true">›</span></button>
             <div class="menu-sub" role="menu" aria-label="Canvas Size">
-              <button class="menu-item" role="menuitem" type="button" disabled><span>360p (640x360)</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>720p (1280x720)</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>1080p (1920x1080)</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Vertical 9:16</span><span class="menu-tag">planned</span></button>
+              <button class="menu-item" role="menuitem" type="button" data-cmd="canvas:640x360"><span>360p (640x360)</span></button>
+              <button class="menu-item" role="menuitem" type="button" data-cmd="canvas:1280x720"><span>720p (1280x720)</span><span class="menu-hint">Default</span></button>
+              <button class="menu-item" role="menuitem" type="button" data-cmd="canvas:1920x1080"><span>1080p (1920x1080)</span></button>
+              <button class="menu-item" role="menuitem" type="button" data-cmd="canvas:1080x1920"><span>Vertical 9:16 (1080x1920)</span></button>
             </div>
           </div>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Show Statistics…</span><span class="menu-tag">planned</span></button>
         </div>
       </div>
 
@@ -131,16 +103,6 @@
           <button class="menu-item" role="menuitem" type="button" data-cmd="layout:preview"><span>Show Preview Only</span></button>
           <button class="menu-item" role="menuitem" type="button" data-cmd="layout:live"><span>Show Live Only</span></button>
           <div class="menu-sep" role="separator"></div>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Zoom Layers In</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Zoom Layers Out</span><span class="menu-tag">planned</span></button>
-          <div class="menu-sub-wrap">
-            <button class="menu-sub-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span>Zoom Layers To</span><span class="menu-arrow" aria-hidden="true">›</span></button>
-            <div class="menu-sub" role="menu" aria-label="Zoom Layers To">
-              <button class="menu-item" role="menuitem" type="button" disabled><span>50%</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>100%</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>200%</span><span class="menu-tag">planned</span></button>
-            </div>
-          </div>
           <div class="menu-sub-wrap">
             <button class="menu-sub-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span>Go to layer</span><span class="menu-arrow" aria-hidden="true">›</span></button>
             <div class="menu-sub" role="menu" aria-label="Go to layer">
@@ -158,16 +120,14 @@
       <div class="menu" data-menu="replay-iso">
         <button class="menu-btn" type="button" aria-haspopup="true" aria-expanded="false" data-menu-btn="replay-iso">Replay+ISO</button>
         <div class="menu-drop" role="menu" aria-label="Replay+ISO">
-          <button class="menu-item" role="menuitem" type="button" data-cmd="iso-toggle"><span>Start All</span><span class="menu-hint">ISO toggle</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="iso-toggle"><span>Toggle ISO Record</span><span class="menu-hint" id="menu-iso-state">Off</span></button>
         </div>
       </div>
 
       <div class="menu menu--right" data-menu="social">
         <button class="menu-btn" type="button" aria-haspopup="true" aria-expanded="false" data-menu-btn="social">Social</button>
         <div class="menu-drop" role="menu" aria-label="Social">
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Create New Poll…</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Comments</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Join Meeting</span><span class="menu-tag">planned</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="copy-output-status"><span>Copy Output Status</span><span class="menu-hint">JSON to clipboard</span></button>
         </div>
       </div>
 
@@ -175,44 +135,26 @@
         <button class="menu-btn" type="button" aria-haspopup="true" aria-expanded="false" data-menu-btn="window">Window</button>
         <div class="menu-drop" role="menu" aria-label="Window">
           <button class="menu-item" role="menuitem" type="button" data-cmd="about"><span>Welcome to OpenStage</span><span class="menu-hint">Info</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Notifications</span><span class="menu-tag">planned</span></button>
-          <div class="menu-sep" role="separator"></div>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Audio Mixer</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>PTZ Controller</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>USB Devices</span><span class="menu-tag">planned</span></button>
-          <div class="menu-sub-wrap">
-            <button class="menu-sub-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span>New Layer Window</span><span class="menu-arrow" aria-hidden="true">›</span></button>
-            <div class="menu-sub" role="menu" aria-label="New Layer Window">
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Title</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Foreground</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Normal</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Background</span><span class="menu-tag">planned</span></button>
-              <button class="menu-item" role="menuitem" type="button" disabled><span>Audio</span><span class="menu-tag">planned</span></button>
-            </div>
-          </div>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="preferences"><span>Preferences</span><span class="menu-hint">Settings</span></button>
         </div>
       </div>
 
       <div class="menu menu--right" data-menu="help">
         <button class="menu-btn" type="button" aria-haspopup="true" aria-expanded="false" data-menu-btn="help">Help</button>
         <div class="menu-drop" role="menu" aria-label="Help">
-          <button class="menu-item" role="menuitem" type="button" disabled><span>OpenStage User Guide</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Scripting Documentation</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" data-cmd="preferences"><span>Keyboard Shortcuts</span><span class="menu-hint">Preferences</span></button>
-          <div class="menu-sep" role="separator"></div>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Acknowledgments</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" data-cmd="about"><span>About OpenStage</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="shortcuts"><span>Keyboard Shortcuts</span><span class="menu-hint">?</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="about"><span>About OpenStage</span><span class="menu-hint">Version</span></button>
         </div>
       </div>
 
       <div class="menu menu--right" data-menu="debug">
         <button class="menu-btn" type="button" aria-haspopup="true" aria-expanded="false" data-menu-btn="debug">Debug</button>
         <div class="menu-drop" role="menu" aria-label="Debug">
-          <button class="menu-item menu-item-note" role="menuitem" type="button" disabled><span>Debug tools are not included in this build</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="debug"><span>Show Diagnostics</span><span class="menu-hint">Preferences › Debug</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="refresh-now"><span>Refresh State Now</span><span class="menu-hint">Poll</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="copy-diagnostics"><span>Copy Diagnostics</span><span class="menu-hint">JSON</span></button>
           <div class="menu-sep" role="separator"></div>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Pause Master Clock</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Print Event List</span><span class="menu-tag">planned</span></button>
-          <button class="menu-item" role="menuitem" type="button" disabled><span>Show Frame Drops</span><span class="menu-tag">planned</span></button>
+          <button class="menu-item" role="menuitem" type="button" data-cmd="clear-event-log"><span>Clear Event Log</span></button>
         </div>
       </div>
     </nav>
@@ -294,9 +236,9 @@
           </div>
 
           <div class="monitor-stage" id="monitor-stage" data-layout="both" data-highlight="off">
-            <div class="audio-strip" aria-label="Preview audio level, static placeholder">
+            <div class="audio-strip" aria-label="Preview audio level (live WebAudio analyser)">
               <span class="strip-name">Preview</span>
-              <div class="meter" data-meter="preview" aria-hidden="true"></div>
+              <div class="meter" data-meter="preview" role="img" aria-label="Preview audio level"></div>
               <span class="strip-suffix">Audio</span>
             </div>
 
@@ -306,32 +248,37 @@
                   <span class="monitor-name">Preview</span>
                   <span class="monitor-chip" id="preview-layer-chip">Title</span>
                 </div>
-                <div class="stage">
+                <div class="stage" id="preview-stage">
                   <div class="stage-grid" aria-hidden="true"></div>
                   <span class="stage-corner stage-corner-tl" aria-hidden="true"></span>
                   <span class="stage-corner stage-corner-br" aria-hidden="true"></span>
-                  <div class="stage-center">
+                  <div class="stage-media" id="preview-media" hidden></div>
+                  <div class="stage-slate" id="preview-slate" hidden></div>
+                  <div class="stage-center" id="preview-center">
                     <span class="stage-kicker" id="preview-kicker">Preview</span>
                     <span class="stage-shot" id="preview-shot-name">Nothing queued</span>
                     <span class="stage-meta" id="preview-shot-meta">Pick a shot in the Shot Bin</span>
                   </div>
+                  <div class="stage-caption" id="preview-caption" hidden></div>
                 </div>
               </div>
-              <div class="transport" aria-label="Preview media transport, placeholders">
-                <button class="icon-btn" type="button" disabled title="Previous — not available in this build" aria-label="Previous">
+              <div class="transport" id="transport" role="group" aria-label="Preview media transport">
+                <button class="icon-btn" id="media-prev" type="button" title="Previous shot in the play order" aria-label="Previous">
                   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h2v10H3zM13 3v10L6 8z"/></svg>
                 </button>
-                <button class="icon-btn" type="button" disabled title="Play — not available in this build" aria-label="Play">
+                <button class="icon-btn" id="media-play" type="button" title="Play preview media (Space)" aria-label="Play">
                   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5 13 8l-9 5.5z"/></svg>
                 </button>
-                <button class="icon-btn" type="button" disabled title="Pause — not available in this build" aria-label="Pause">
-                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z"/></svg>
+                <button class="icon-btn" id="media-pause" type="button" title="Pause preview media" aria-label="Pause">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h3v10H3zM10 3h3v10h-3z"/></svg>
                 </button>
-                <button class="icon-btn" type="button" disabled title="Next — not available in this build" aria-label="Next">
+                <button class="icon-btn" id="media-next" type="button" title="Next shot in the play order" aria-label="Next">
                   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11 3h2v10h-2zM3 3v10l7-5z"/></svg>
                 </button>
-                <span class="transport-time" aria-hidden="true">00:00</span>
-                <div class="transport-track" aria-hidden="true"><div class="transport-knob"></div></div>
+                <span class="transport-time" id="transport-time" aria-live="off">00:00</span>
+                <div class="transport-track" id="transport-track" role="slider" tabindex="0" aria-label="Seek preview media" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" title="Seek preview media">
+                  <div class="transport-knob" id="transport-knob"></div>
+                </div>
               </div>
             </div>
 
@@ -341,33 +288,35 @@
                   <span class="monitor-name">Program</span>
                   <span class="monitor-chip monitor-chip-live" id="program-live-count">Clear</span>
                 </div>
-                <div class="stage">
+                <div class="stage" id="program-stage">
                   <div class="stage-grid" aria-hidden="true"></div>
                   <span class="stage-corner stage-corner-tl" aria-hidden="true"></span>
                   <span class="stage-corner stage-corner-br" aria-hidden="true"></span>
+                  <div class="stage-media" id="program-media" hidden></div>
+                  <div class="stage-slate" id="program-slate" hidden></div>
                   <div class="stage-center" id="program-empty">
                     <span class="stage-kicker stage-kicker-live">Program</span>
                     <span class="stage-shot">Program clear</span>
                     <span class="stage-meta">No live shots — select a shot and press Go</span>
                   </div>
                   <div class="program-live-list" id="program-live-list" hidden></div>
+                  <div class="stage-caption stage-caption-live" id="program-caption" hidden></div>
                 </div>
               </div>
-              <div class="monitor-foot" aria-hidden="true"><span class="foot-dot"></span><span>Live output</span><span class="foot-spacer"></span><span class="foot-mono">Program</span></div>
+              <div class="monitor-foot" aria-hidden="true"><span class="foot-dot"></span><span id="program-foot-text">Live output</span><span class="foot-spacer"></span><span class="foot-mono">Program</span></div>
             </div>
 
-            <div class="audio-strip" aria-label="Master audio level, static placeholder">
+            <div class="audio-strip" aria-label="Master audio level (live WebAudio analyser)">
               <span class="strip-name">Master</span>
-              <div class="meter" data-meter="master" aria-hidden="true"></div>
+              <div class="meter" data-meter="master" role="img" aria-label="Master audio level"></div>
               <span class="strip-suffix">Audio</span>
             </div>
           </div>
 
           <div class="transition-bar" id="transition-bar" data-state="idle">
-            <div class="transition-slots" role="group" aria-label="Transition selectors">
-              <button class="transition-slot is-active" type="button" data-slot="1" aria-pressed="true" title="Transition 1 placeholder"><span class="slot-num">1</span><span class="slot-label">Transition 1</span></button>
-              <button class="transition-slot" type="button" data-slot="2" aria-pressed="false" title="Transition 2 placeholder"><span class="slot-num">2</span><span class="slot-label">Transition 2</span></button>
-              <button class="transition-slot" type="button" data-slot="3" aria-pressed="false" title="Transition 3 placeholder"><span class="slot-num">3</span><span class="slot-label">Transition 3</span></button>
+            <div class="transition-slots" role="group" aria-label="Transition slots">
+              <button class="transition-slot is-active" type="button" data-slot="1" aria-pressed="true" title="Transition slot 1 (key 1)"><span class="slot-num">1</span><span class="slot-label">Transition 1</span></button>
+              <button class="transition-slot" type="button" data-slot="2" aria-pressed="false" title="Transition slot 2 (key 2)"><span class="slot-num">2</span><span class="slot-label">Transition 2</span></button>
             </div>
             <div class="transition-speed">
               <span class="control-label">Transition speed</span>
@@ -422,51 +371,35 @@
                 <div class="prop-row"><span class="prop-label">Layer:</span><span class="prop-value" id="insp-shot-layer">—</span></div>
                 <div class="prop-row"><span class="prop-label">Shot ID:</span><span class="prop-value" id="insp-shot-id">—</span></div>
                 <div class="prop-row"><span class="prop-label">State:</span><span class="prop-value" id="insp-shot-state">—</span></div>
+                <div class="prop-row"><span class="prop-label">Media:</span><span class="prop-value prop-mono" id="insp-shot-media">—</span></div>
+                <div class="prop-row"><span class="prop-label">Unique ID:</span><span class="prop-value prop-mono" id="insp-shot-uid">—</span></div>
               </div>
-              <p class="panel-note">Showing metadata from the loaded .wcst document. Editing Shot Layers is not available in this build.</p>
+              <p class="panel-note">Metadata from the loaded .wcst document and its asset table. Change the active layer or shot from the Shot Bin, Layout › Go to layer or Edit › Move to Layer.</p>
             </div>
 
             <div class="inspector-panel" role="tabpanel" data-inspector-panel="video" hidden>
-              <div class="panel-heading-row"><h3 class="panel-heading">Shot Layer Properties</h3><span class="na-tag">n/a</span></div>
-              <div class="prop-row"><span class="prop-label">Position:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Size:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Scale:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Opacity:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Rotation:</span><span class="prop-value prop-na">—</span></div>
-              <p class="panel-note">Video property editing is not available in this build.</p>
+              <div class="panel-heading-row"><h3 class="panel-heading">Video Properties</h3><span class="chip chip-mini" id="insp-video-tag">—</span></div>
+              <div class="inspector-dynamic" id="insp-video"></div>
             </div>
 
             <div class="inspector-panel" role="tabpanel" data-inspector-panel="audio" hidden>
-              <div class="panel-heading-row"><h3 class="panel-heading">Audio Properties</h3><span class="na-tag">n/a</span></div>
-              <div class="prop-row"><span class="prop-label">Volume:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Pan:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Meter:</span><span class="prop-value prop-na">—</span></div>
-              <p class="panel-note">Audio property editing is not available in this build.</p>
+              <div class="panel-heading-row"><h3 class="panel-heading">Audio Properties</h3><span class="chip chip-mini" id="insp-audio-tag">—</span></div>
+              <div class="inspector-dynamic" id="insp-audio"></div>
             </div>
 
             <div class="inspector-panel" role="tabpanel" data-inspector-panel="chroma" hidden>
-              <div class="panel-heading-row"><h3 class="panel-heading">Chroma / Video Filters</h3><span class="na-tag">n/a</span></div>
-              <div class="prop-row"><span class="prop-label">Chroma Key:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Key threshold:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Spill suppression:</span><span class="prop-value prop-na">—</span></div>
-              <p class="panel-note">Chroma key and filter controls are not available in this build.</p>
+              <div class="panel-heading-row"><h3 class="panel-heading">Chroma / Video Filters</h3><span class="chip chip-mini" id="insp-chroma-tag">—</span></div>
+              <div class="inspector-dynamic" id="insp-chroma"></div>
             </div>
 
             <div class="inspector-panel" role="tabpanel" data-inspector-panel="motion" hidden>
-              <div class="panel-heading-row"><h3 class="panel-heading">Smooth Transition Properties</h3><span class="na-tag">n/a</span></div>
-              <div class="prop-row"><span class="prop-label">Build In:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Build Out:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Fade / Spin / Scale:</span><span class="prop-value prop-na">—</span></div>
-              <p class="panel-note">Motion build settings are not available in this build.</p>
+              <div class="panel-heading-row"><h3 class="panel-heading">Smooth Transition Properties</h3><span class="chip chip-mini" id="insp-motion-tag">—</span></div>
+              <div class="inspector-dynamic" id="insp-motion"></div>
             </div>
 
             <div class="inspector-panel" role="tabpanel" data-inspector-panel="misc" hidden>
-              <div class="panel-heading-row"><h3 class="panel-heading">Source Properties</h3><span class="na-tag">n/a</span></div>
-              <div class="prop-row"><span class="prop-label">Name:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Audio Delay:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Video Delay:</span><span class="prop-value prop-na">—</span></div>
-              <div class="prop-row"><span class="prop-label">Deinterlacing:</span><span class="prop-value prop-na">—</span></div>
-              <p class="panel-note">Source property editing is not available in this build.</p>
+              <div class="panel-heading-row"><h3 class="panel-heading">Raw Shot &amp; Asset Node</h3><span class="chip chip-mini" id="insp-misc-tag">—</span></div>
+              <div class="inspector-dynamic" id="insp-misc"></div>
             </div>
           </div>
         </aside>
@@ -491,21 +424,26 @@
         </div>
 
         <div class="bin-pane playlist-editor" id="playlist-editor" hidden>
-          <div class="playlist-placeholder">
-            <div class="playlist-placeholder-head">
-              <div>
-                <p class="kicker">Playlist</p>
-                <h3 id="playlist-name">Playlist 1</h3>
-              </div>
-              <span class="chip">placeholder</span>
+          <div class="playlist-head">
+            <div>
+              <p class="kicker">Playlist</p>
+              <h3 id="playlist-name">Playlist 1</h3>
             </div>
-            <div class="playlist-stats">
-              <div class="stat"><span class="stat-label">Total Shots</span><span class="stat-value">—</span></div>
-              <div class="stat"><span class="stat-label">Duration</span><span class="stat-value">00:00:00</span></div>
-              <div class="stat"><span class="stat-label">Resume</span><span class="stat-value">n/a</span></div>
+            <div class="playlist-head-actions">
+              <button class="btn btn-sm btn-primary" id="playlist-add-selected" type="button" title="Append the selected / previewed shot to this playlist">Add selected shot</button>
+              <button class="btn btn-sm" id="playlist-clear" type="button" title="Remove every shot from this playlist">Clear playlist</button>
             </div>
-            <div class="playlist-slots" aria-hidden="true"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span></div>
-            <p class="panel-note">The playlist editor is not available in this build. Use Main Shot List to work with document layers and shots.</p>
+          </div>
+          <div class="playlist-stats">
+            <div class="stat"><span class="stat-label">Total Shots</span><span class="stat-value" id="playlist-count">0</span></div>
+            <div class="stat"><span class="stat-label">Unique Shots</span><span class="stat-value" id="playlist-unique">0</span></div>
+            <div class="stat"><span class="stat-label">On Air</span><span class="stat-value" id="playlist-onair">0</span></div>
+          </div>
+          <div class="playlist-slot-strip" id="playlist-slot-strip" aria-label="Playlist slots (next five shots in order)"></div>
+          <div class="playlist-chips" id="playlist-chips" aria-label="Shots in this playlist"></div>
+          <div class="playlist-picker">
+            <span class="section-label">Add a shot from the document</span>
+            <div class="playlist-picker-chips" id="playlist-picker"></div>
           </div>
         </div>
       </section>
@@ -627,10 +565,20 @@
           <h3 class="panel-heading">General</h3>
           <div class="prop-list">
             <div class="prop-row"><span class="prop-label">Document:</span><span class="prop-value" id="pref-doc">—</span></div>
+            <div class="prop-row"><span class="prop-label">Document path:</span><span class="prop-value prop-mono" id="pref-doc-path">—</span></div>
             <div class="prop-row"><span class="prop-label">AutoLive:</span><span class="prop-value" id="pref-autolive">Off</span></div>
             <div class="prop-row"><span class="prop-label">Transition speed:</span><span class="prop-value" id="pref-speed">Normal · 800 ms</span></div>
-            <div class="prop-row"><span class="prop-label">Unlicensed features:</span><span class="prop-value">not available in this build</span></div>
+            <div class="prop-row"><span class="prop-label">Settings file:</span><span class="prop-value prop-mono" id="pref-settings-file">session only</span></div>
           </div>
+          <form class="prefs-form" id="pref-general-form" autocomplete="off" novalidate>
+            <div class="prefs-grid">
+              <label class="field"><span class="field-label">Fixed latency target (ms)</span><input class="input" id="pref-input-latency" type="number" min="0" step="1" inputmode="decimal" required></label>
+              <label class="field"><span class="field-label">Snapshots directory</span><input class="input" id="pref-input-snapshots" type="text" spellcheck="false" required></label>
+              <label class="check-field"><input type="checkbox" id="pref-input-autolive-open"><span>Enable AutoLive when a document is opened</span></label>
+              <label class="check-field"><input type="checkbox" id="pref-input-hide-unlicensed"><span>Hide features outside the community licence (nothing is gated today)</span></label>
+            </div>
+            <div class="prefs-form-actions"><button class="btn btn-primary" type="submit" id="pref-general-save">Apply general settings</button><span class="field-hint">Applied live: governor target, snapshot destination and AutoLive-on-open.</span></div>
+          </form>
           <h3 class="panel-heading panel-heading-spaced">Latency governor</h3>
           <div class="prop-list">
             <div class="prop-row"><span class="prop-label">Target latency:</span><span class="prop-value" id="pref-lat-target">—</span></div>
@@ -638,16 +586,114 @@
             <div class="prop-row"><span class="prop-label">Video leads audio:</span><span class="prop-value" id="pref-lat-drift">—</span></div>
             <div class="prop-row"><span class="prop-label">Max step:</span><span class="prop-value" id="pref-lat-step">—</span></div>
           </div>
-          <p class="panel-note">Preferences are read-only here. Edit the OpenStage settings file to change fixed latency, snapshots folder and AutoLive-on-open defaults. Other pages are not available in this build.</p>
         </div>
-        <div class="prefs-pane" data-prefs-pane="placeholder" id="prefs-placeholder" hidden>
-          <div class="panel-heading-row"><h3 class="panel-heading" id="prefs-placeholder-title">Canvas</h3><span class="na-tag">n/a</span></div>
-          <p class="panel-note" id="prefs-placeholder-text">This preference page is not available in this build.</p>
+
+        <div class="prefs-pane" data-prefs-pane="canvas" hidden>
+          <h3 class="panel-heading">Canvas</h3>
+          <p class="panel-note">Default canvas geometry for this session. It sets the aspect ratio of generated snapshot slates and is reported to the Web GUI.</p>
+          <form class="prefs-form" id="pref-canvas-form" autocomplete="off" novalidate>
+            <div class="prefs-grid prefs-grid-3">
+              <label class="field"><span class="field-label">Width (px)</span><input class="input" id="pref-input-canvas-w" type="number" min="16" max="7680" step="1" required></label>
+              <label class="field"><span class="field-label">Height (px)</span><input class="input" id="pref-input-canvas-h" type="number" min="16" max="7680" step="1" required></label>
+              <label class="field"><span class="field-label">Frame rate (fps)</span><input class="input" id="pref-input-canvas-fps" type="number" min="1" max="120" step="1" required></label>
+            </div>
+            <div class="prefs-preset-row" role="group" aria-label="Canvas presets">
+              <button class="btn btn-sm" type="button" data-canvas-preset="640x360">360p</button>
+              <button class="btn btn-sm" type="button" data-canvas-preset="1280x720">720p</button>
+              <button class="btn btn-sm" type="button" data-canvas-preset="1920x1080">1080p</button>
+              <button class="btn btn-sm" type="button" data-canvas-preset="1080x1920">Vertical 9:16</button>
+            </div>
+            <div class="prefs-form-actions"><button class="btn btn-primary" type="submit" id="pref-canvas-save">Apply canvas defaults</button><span class="field-hint" id="pref-canvas-current">—</span></div>
+          </form>
+        </div>
+
+        <div class="prefs-pane" data-prefs-pane="shot-display" hidden>
+          <h3 class="panel-heading">Shot Display</h3>
+          <p class="panel-note">Display defaults for shot chips and layer rows in the Shot Bin, stored in the settings JSON.</p>
+          <form class="prefs-form" id="pref-display-form" autocomplete="off" novalidate>
+            <div class="prefs-grid">
+              <label class="check-field"><input type="checkbox" id="pref-input-show-ids"><span>Show shot numbers (#id) on shot chips and program lines</span></label>
+              <label class="check-field"><input type="checkbox" id="pref-input-show-layer-num"><span>Show layer number badges on layer rows</span></label>
+              <label class="check-field"><input type="checkbox" id="pref-input-compact"><span>Compact shot cards (tighter Shot Bin spacing)</span></label>
+            </div>
+            <div class="prefs-form-actions"><button class="btn btn-primary" type="submit" id="pref-display-save">Apply display defaults</button></div>
+          </form>
+        </div>
+
+        <div class="prefs-pane" data-prefs-pane="licenses" hidden>
+          <h3 class="panel-heading">Licenses</h3>
+          <div class="prop-list">
+            <div class="prop-row"><span class="prop-label">Product:</span><span class="prop-value">OpenStage</span></div>
+            <div class="prop-row"><span class="prop-label">Licence:</span><span class="prop-value" id="pref-license">Apache-2.0</span></div>
+            <div class="prop-row"><span class="prop-label">Edition:</span><span class="prop-value" id="pref-edition">community</span></div>
+            <div class="prop-row"><span class="prop-label">Version:</span><span class="prop-value" id="pref-lic-version">—</span></div>
+            <div class="prop-row"><span class="prop-label">Dependencies:</span><span class="prop-value">serde_json (MIT / Apache-2.0)</span></div>
+            <div class="prop-row"><span class="prop-label">Gated features:</span><span class="prop-value" id="pref-license-gated">None — every OpenStage feature is available under the community licence.</span></div>
+          </div>
+          <p class="panel-note">All branding, visuals and code in this build are OpenStage-owned and licensed under Apache-2.0. No third-party UI assets or fonts are bundled.</p>
+        </div>
+
+        <div class="prefs-pane" data-prefs-pane="update" hidden>
+          <h3 class="panel-heading">Update</h3>
+          <div class="prop-list">
+            <div class="prop-row"><span class="prop-label">Installed version:</span><span class="prop-value" id="pref-update-version">—</span></div>
+            <div class="prop-row"><span class="prop-label">Update source:</span><span class="prop-value" id="pref-update-source">—</span></div>
+            <div class="prop-row"><span class="prop-label">Last checked:</span><span class="prop-value" id="pref-update-checked">never</span></div>
+          </div>
+          <div class="prefs-form-actions"><button class="btn btn-primary" type="button" id="pref-check-update">Check for updates</button><span class="field-hint" id="pref-update-result">OpenStage performs no background network requests.</span></div>
+        </div>
+
+        <div class="prefs-pane" data-prefs-pane="shortcuts" hidden>
+          <h3 class="panel-heading">Keyboard Shortcuts</h3>
+          <p class="panel-note">Active shortcuts in the Web GUI. Shortcuts are ignored while typing in a text field or when a dialog is open.</p>
+          <div class="shortcut-list" id="pref-shortcuts"></div>
+        </div>
+
+        <div class="prefs-pane" data-prefs-pane="controllers" hidden>
+          <h3 class="panel-heading">Controllers</h3>
+          <p class="panel-note">No external MIDI or hardware control surface is connected. The built-in keyboard controller below is always active.</p>
+          <div class="shortcut-list" id="pref-controllers"></div>
+        </div>
+
+        <div class="prefs-pane" data-prefs-pane="advanced" hidden>
+          <div class="panel-heading-row">
+            <h3 class="panel-heading">Advanced — Diagnostics JSON</h3>
+            <div class="prefs-form-actions">
+              <button class="btn btn-sm" type="button" id="pref-refresh-advanced">Refresh</button>
+              <button class="btn btn-sm" type="button" id="pref-copy-advanced">Copy</button>
+            </div>
+          </div>
+          <pre class="diag-pre" id="pref-advanced-json" tabindex="0">{}</pre>
+        </div>
+
+        <div class="prefs-pane" data-prefs-pane="debug" hidden>
+          <div class="panel-heading-row">
+            <h3 class="panel-heading">Debug — Event Log</h3>
+            <div class="prefs-form-actions">
+              <button class="btn btn-sm" type="button" id="pref-debug-refresh">Refresh state</button>
+              <button class="btn btn-sm" type="button" id="pref-debug-clear">Clear log</button>
+            </div>
+          </div>
+          <div class="prop-list" id="pref-debug-meta"></div>
+          <div class="event-log" id="pref-debug-log" tabindex="0"></div>
+        </div>
+
+        <div class="prefs-pane" data-prefs-pane="private" hidden>
+          <h3 class="panel-heading">Private — Local Flags</h3>
+          <p class="panel-note">Local-only flags stored in the OpenStage settings JSON. Nothing here sends data anywhere.</p>
+          <form class="prefs-form" id="pref-private-form" autocomplete="off" novalidate>
+            <div class="prefs-grid">
+              <label class="check-field"><input type="checkbox" id="pref-input-remember-selection"><span>Remember selected layer and shot across page reloads (browser local storage)</span></label>
+              <label class="check-field"><input type="checkbox" id="pref-input-highlight-borders"><span>Highlight monitor borders (green Preview, red Program)</span></label>
+              <label class="check-field"><input type="checkbox" id="pref-input-confirm-clear"><span>Ask before clearing a playlist</span></label>
+            </div>
+            <div class="prefs-form-actions"><button class="btn btn-primary" type="submit" id="pref-private-save">Apply local flags</button></div>
+          </form>
         </div>
       </div>
     </div>
     <div class="dialog-foot">
-      <span class="dialog-hint">Latency governor and session values are read from the local state feed.</span>
+      <span class="dialog-hint">Settings apply to the running session immediately; they persist to the settings file when one is configured.</span>
       <button class="btn" type="button" data-close-dialog>Close</button>
     </div>
   </dialog>
@@ -687,10 +733,31 @@
         <div class="prop-row"><span class="prop-label">Document:</span><span class="prop-value" id="about-doc">—</span></div>
         <div class="prop-row"><span class="prop-label">State feed:</span><span class="prop-value" id="about-feed">—</span></div>
       </div>
-      <p class="panel-note">All branding, visuals and code are OpenStage-owned. No vendor assets, fonts or external network requests are used. Encoding, media playback, playlists and layer property editing are not available in this build.</p>
+      <p class="panel-note">All branding, visuals and code are OpenStage-owned. No vendor assets, fonts or external network requests are used. Media preview uses local files through /api/v1/media; snapshots are generated PNG slates; recordings are metadata plus marker files.</p>
     </div>
     <div class="dialog-foot">
       <span class="dialog-hint">OpenStage Web GUI</span>
+      <button class="btn btn-primary" type="button" data-close-dialog>Close</button>
+    </div>
+  </dialog>
+
+  <!-- ===================== Show Recordings dialog ===================== -->
+  <dialog class="dialog dialog-wide" id="recordings-dialog" aria-labelledby="recordings-title">
+    <div class="dialog-head">
+      <div>
+        <p class="kicker">Output</p>
+        <h2 id="recordings-title">Recordings &amp; Snapshots</h2>
+      </div>
+      <button class="dialog-close" type="button" data-close-dialog aria-label="Close Recordings">×</button>
+    </div>
+    <div class="recordings-body">
+      <div class="section-label">Record-to-disk runs</div>
+      <div class="recordings-list" id="recordings-list"></div>
+      <div class="section-label">Snapshots written to disk</div>
+      <div class="recordings-list" id="snapshots-list"></div>
+    </div>
+    <div class="dialog-foot">
+      <span class="dialog-hint">Recording runs are metadata plus marker files; snapshots are generated PNG files.</span>
       <button class="btn btn-primary" type="button" data-close-dialog>Close</button>
     </div>
   </dialog>
