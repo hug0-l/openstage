@@ -772,6 +772,52 @@ impl ServerState {
         if clean == "/api/v1/multistream" {
             return self.post_multistream(body);
         }
+        if clean == "/api/v1/program/render" {
+            let parsed: Value = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+            };
+            let Some(o) = parsed.as_object() else {
+                return (400, json!({ "error": "body must be a JSON object" }));
+            };
+            let (Some(out), Some(layers_v)) = (
+                o.get("out").and_then(Value::as_str).filter(|s| !s.trim().is_empty()),
+                o.get("inputs").and_then(Value::as_array),
+            ) else {
+                return (400, json!({ "error": "out and inputs are required" }));
+            };
+            let width = o.get("width").and_then(Value::as_u64).unwrap_or(1920) as u32;
+            let height = o.get("height").and_then(Value::as_u64).unwrap_or(1080) as u32;
+            let duration = o.get("duration_secs").and_then(Value::as_f64).unwrap_or(1.0);
+            let fps = o.get("fps").and_then(Value::as_u64).unwrap_or(25) as u32;
+            let mut inputs = Vec::new();
+            for (i, layer) in layers_v.iter().enumerate() {
+                let Some(l) = layer.as_object() else {
+                    return (400, json!({ "error": format!("inputs[{i}] must be an object") }));
+                };
+                let Some(path) = l.get("path").and_then(Value::as_str) else {
+                    return (400, json!({ "error": format!("inputs[{i}].path is required") }));
+                };
+                inputs.push(crate::program::LayerInput {
+                    path: path.to_string(),
+                    x: l.get("x").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    y: l.get("y").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    width: l.get("width").and_then(Value::as_u64).map(|v| v as u32),
+                    height: l.get("height").and_then(Value::as_u64).map(|v| v as u32),
+                });
+            }
+            return match crate::program::render_composite(
+                width,
+                height,
+                duration,
+                fps,
+                &inputs,
+                std::path::Path::new(out),
+            ) {
+                Ok(report) => (200, report),
+                Err(e) => (400, json!({ "error": e })),
+            };
+        }
         if clean == "/api/v1/stinger/render" {
             let parsed: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
@@ -1016,6 +1062,7 @@ impl ServerState {
                         | "/api/v1/transition-bank"
                         | "/api/v1/pm/rpc"
                         | "/api/v1/multistream"
+                        | "/api/v1/program/render"
                         | "/api/v1/stinger/render"
                 );
                 if study_route || actions::is_action_path(clean) {
