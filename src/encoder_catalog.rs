@@ -4,10 +4,31 @@
 //! rate / bitrate and audio codec / bitrate / sample rate / channels.  Built-in
 //! presets are read-only; custom presets are created by the user and persisted
 //! next to the settings file when a settings path is configured.
+use std::path::{Path, PathBuf};
+
 use serde_json::{json, Map, Value};
 
 /// Built-in default preset identifier used by new destinations.
 pub const DEFAULT_PRESET_ID: &str = "h264-1080p30-6000";
+/// Environment override for the custom encoder-preset persistence file.
+pub const PRESET_PATH_ENV: &str = "OPENSTAGE_ENCODER_PRESETS_PATH";
+/// Default persistence file name next to the settings file.
+pub const PRESET_FILE_NAME: &str = "encoder-presets.json";
+
+/// Resolve the custom-preset persistence path out of the box:
+/// 1. `OPENSTAGE_ENCODER_PRESETS_PATH` when set and non-empty,
+/// 2. `encoder-presets.json` next to an explicit settings path,
+/// 3. `encoder-presets.json` next to [`crate::settings::default_settings_path`]
+///    (which itself honours `OPENSTAGE_SETTINGS_PATH` and the platform data dir).
+pub fn default_preset_path(settings_path: Option<&Path>) -> PathBuf {
+    if let Some(p) = std::env::var_os(PRESET_PATH_ENV).filter(|v| !v.is_empty()) {
+        return PathBuf::from(p);
+    }
+    if let Some(sp) = settings_path {
+        return sp.with_file_name(PRESET_FILE_NAME);
+    }
+    crate::settings::default_settings_path().with_file_name(PRESET_FILE_NAME)
+}
 
 /// Canonical output container formats accepted by presets.
 pub const OUTPUT_FORMATS: [&str; 6] = ["flv", "ts", "mp4", "mov", "mkv", "webm"];
@@ -723,5 +744,24 @@ mod tests {
 
         let fallback = EncoderPresetStore::from_json(&json!({"selected": "gone", "custom": []}));
         assert_eq!(fallback.selected(), DEFAULT_PRESET_ID);
+    }
+
+    #[test]
+    fn persist_path_env_settings_and_default_resolution() {
+        std::env::remove_var(PRESET_PATH_ENV);
+        let sp = PathBuf::from("C:/data/openstage/settings.json");
+        assert_eq!(
+            default_preset_path(Some(&sp)),
+            PathBuf::from("C:/data/openstage/encoder-presets.json")
+        );
+        assert_eq!(
+            default_preset_path(None),
+            crate::settings::default_settings_path().with_file_name(PRESET_FILE_NAME)
+        );
+        let tmp = std::env::temp_dir().join(format!("openstage-preset-path-{}.json", std::process::id()));
+        std::env::set_var(PRESET_PATH_ENV, &tmp);
+        assert_eq!(default_preset_path(Some(&sp)), tmp);
+        assert_eq!(default_preset_path(None), tmp);
+        std::env::remove_var(PRESET_PATH_ENV);
     }
 }

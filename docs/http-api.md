@@ -804,9 +804,11 @@ The preset array is exposed as `presets` and mirrored as `encoder_presets`.
   default preset; destinations referencing it are kept and flagged
   `presetMissing` with a catalog warning. Other actions/requests return `400`.
 
-Custom presets and the selected id persist to `encoder-presets.json` next to the
-settings file when a settings path is configured (`OPENSTAGE_ENCODER_PRESETS_PATH`
-overrides the path).
+Custom presets and the selected id persist out of the box to `encoder-presets.json`
+resolved in this order: `OPENSTAGE_ENCODER_PRESETS_PATH` (when set and non-empty),
+next to an explicit settings path, otherwise next to
+`settings::default_settings_path()` (which honours `OPENSTAGE_SETTINGS_PATH` and
+the platform settings directory).
 
 ### Keying / filters panel
 
@@ -843,3 +845,93 @@ out-of-range layers return `400`. The configuration is stored in `ProgramConfig`
   Tools; the Chroma tab and Studio Tools show the current layer keying summary.
 - English / Traditional Chinese (`zh-Hant`) selector covers all new labels; backend
   warning/error strings remain English.
+
+## Outbound live publishing (2026-12-19)
+
+A real ffmpeg publisher child process can be started per broadcast destination. Supported
+live publish outputs and validation:
+
+| Destination protocol | ffmpeg output | Notes |
+|---|---|---|
+| `rtmp`, `rtmps` | `-f flv <composed destination>` | stream target + separate stream key composition preserved |
+| `srt`, `rist`, `mpegts`, `udp`, `rtp`, `tcp` | `-f mpegts <destination>` | `mpegts://host` targets are sent as `udp://host` for ffmpeg |
+| `hls` (local only) | `-f hls -hls_time 1 -hls_list_size 3 -hls_flags delete_segments+independent_segments ...` | `.m3u8` manifest path or directory (`index.m3u8` + `segment_%03d.ts` segments); local `.m3u8` paths are detected automatically, or pass `protocol: "hls"` with a directory path |
+| `rtsp`, `dash`, `webrtc`, remote HLS URLs | — | `400` validation error: live publish is not supported (or remote HLS URL unsupported) |
+
+Publishing is integrated with `/api/v1/actions/output`:
+
+- `{"action":"start-broadcast","destination":"...","source":"C:/media/input.mp4"}` (aliases
+  `input`, `media`, `publish_source`, `publishSource`) starts a publisher when a source is
+  available and attaches `publish` (the started record) and `publishStatus` to the 200
+  response; `publisherStarted` is `true`/`false`. When no source resolves, the legacy
+  broadcast-state-only behavior is kept (`publisherStarted: false`).
+- Source resolution order: explicit `source`/`input`/`media` field → freshly rendered program
+  out (when `configure-program` inputs rendered during the request) → destination `location`
+  when it is an existing file → `ProgramConfig.out` when it exists → last program render
+  output when it exists.
+- `{"action":"publish","destination":"..."|"target":... + "stream_key":... + "protocol":...,"source"?:...}` starts a publisher and sets the single-active broadcast destination.
+  A source is required (or resolvable from location/program out).
+- `{"action":"unpublish","destination"?:...}` (alias `stop-publish`) stops one publisher and
+  its broadcast, or all publishers when no destination is supplied.
+- `{"action":"stop-broadcast"}` gracefully stops all publishers, stops broadcast, and returns
+  the stopped `publish` record plus `publishStatus`.
+- Removing a destination stops its publisher and removes it from multistream state.
+
+Publisher process behavior:
+
+- ffmpeg arguments use the destination encoding preset snapshot (`libx264`/`libx265`, scale to
+  preset resolution, preset fps, destination bitrate with `-b:v/-maxrate/-bufsize`, audio codec
+  mapping with `-map 0:a:0?` or a selected `track:N` as `0:a:{N-1}?`, `-re`, `-stream_loop -1`
+  for files or `-loop 1` for still images, low-latency flags, generated HLS segment naming).
+  VP9/AV1 presets are rejected for live publish with a validation error.
+- Each publisher acquires a hardware-acceleration capacity permit
+  (`hwaccel::acquire_job` with `OPENSTAGE_PUBLISH_CAPACITY_WAIT_MS`, default 1500 ms); a
+  capacity refusal returns `429` with the `capacity:` error. Processes run with the shared
+  low-priority policy and `EncodeOptions` thread/filter-thread limits.
+- Status records expose `destination`, `protocol`, `outputFormat`, `outputTarget`,
+  `source`, `pid`, `status` (`publishing`/`stopped`/`failed`), `startedMs`, `stoppedMs`,
+  `exitCode`, `error`, `warnings`, `commandArgs` and `ffmpeg`. Graceful stop writes `q` to
+  ffmpeg stdin and waits up to `OPENSTAGE_PUBLISH_STOP_MS` (default 1500 ms) before a forced
+  kill. Unexpected child exit is reaped on the next request: the record becomes `failed`
+  (with stderr tail in `error`) or `stopped`, and the matching broadcast is stopped.
+- Status API: `GET /api/v1/publish` (alias `GET /api/v1/state/publish`) returns
+  `{ supportedProtocols, unsupportedLivePublish, activeDestination, activeCount,
+  activeDestinations, publishers, history, ffmpeg }`. `POST /api/v1/publish` accepts
+  `{"action":"status"|"list"}`, `{"action":"publish"|"start", ...}`, and
+  `{"action":"unpublish"|"stop", ...}` with the same semantics as the output actions.
+
+## Multistream destination linking (2026-12-19)
+
+Destination actions synchronise `add_to_multistream` with the multistream controller:
+
+- `add-destination` / `update-destination` with the flag set (default `true`) call
+  `remote_add_destination(deterministic_id, target, stream_key)`; when the controller has no
+  session, the default local session `openstage-session` (`region: "default"`,
+  `url: "local://openstage"`, offline transport unless a controller base URL is configured) is
+  created first. Existing sessions are reused.
+- The deterministic destination id is `dest-<16-hex FNV-1a of the composed destination>`.
+  Adding/updating the same id upserts in place (no destination limit error for existing ids).
+- Setting `add_to_multistream: false` removes the controller destination; removing the output
+  destination unlinks it as well. Responses include `multistreamSync`
+  (`{ ok, linked, destinationId, removed?, transport?, status?, error? }`) and the updated
+  `multistream` state.
+- `/api/v1/multistream` and its persisted `multistream.json` reflect the linked destinations.
+
+## Live monitor keying (2026-12-19)
+
+The embedded Web GUI applies configured program-layer keying in the Preview and Program
+monitors using a same-origin `<canvas>` pass over the media element: chroma key
+(color/similarity/blend/despill), luma key (threshold/tolerance/softness) and alpha
+passthrough, looked up per layer from `ProgramConfig` (`GET /api/v1/program`). Preview uses
+the selected layer index; Program uses the primary live layer. The underlying image/video
+element stays mounted for transport, playback and WebAudio metering while the keyed canvas is
+shown, and monitor meta/caption text marks keyed views. This browser pass is an approximation
+of the ffmpeg compositor; `/api/v1/program/render` remains the authoritative keyed output.
+
+## Web GUI publish controls (2026-12-19)
+
+Output Settings adds a **Publish media source** input to the destination editor (and the Add
+Destination modal), a **Publish now** action beside **Start broadcast**, and a **Publish
+status** row with publisher warnings/errors. Starting broadcast from the UI sends the stored
+publish source when one is entered; polling includes `/api/v1/publish` so status/PID/warnings
+stay current. All new labels have Traditional Chinese (`zh-Hant`) entries.

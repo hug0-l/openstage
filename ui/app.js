@@ -100,6 +100,7 @@
     destEditManagePresets: $('dest-edit-manage-presets'), destEditFormat: $('dest-edit-format'),
     destEditAudioTrack: $('dest-edit-audio-track'), destEditAudioMap: $('dest-edit-audio-map'),
     destEditBitrate: $('dest-edit-bitrate'), destEditLocation: $('dest-edit-location'),
+    destEditSource: $('dest-edit-source'),
     destEditDelay: $('dest-edit-delay'), destEditMemory: $('dest-edit-memory'),
     destEditCaptions: $('dest-edit-captions'), destEditMultistream: $('dest-edit-multistream'),
     destEditWarnings: $('dest-edit-warnings'), destEditSave: $('dest-edit-save'), destEditRemove: $('dest-edit-remove'),
@@ -107,7 +108,7 @@
     addDestName: $('add-dest-name'), addDestTarget: $('add-dest-target'), addDestKey: $('add-dest-key'),
     addDestProtocol: $('add-dest-protocol'), addDestPreset: $('add-dest-preset'),
     addDestAudioTrack: $('add-dest-audio-track'), addDestAudioMap: $('add-dest-audio-map'),
-    addDestBitrate: $('add-dest-bitrate'), addDestLocation: $('add-dest-location'), addDestDelay: $('add-dest-delay'),
+    addDestBitrate: $('add-dest-bitrate'), addDestLocation: $('add-dest-location'), addDestSource: $('add-dest-source'), addDestDelay: $('add-dest-delay'),
     addDestCaptions: $('add-dest-captions'), addDestMultistream: $('add-dest-multistream'), addDestSubmit: $('add-dest-submit'),
     presetsDialog: $('encoder-presets-dialog'), presetFilterInput: $('preset-filter-input'), presetList: $('preset-list'),
     presetCountLabel: $('preset-count-label'), presetSelectedLabel: $('preset-selected-label'), presetForm: $('preset-form'),
@@ -424,7 +425,19 @@
     'Estimated memory:': '預估記憶體：',
     'Preset name is required.': '請輸入預設集名稱。',
     'Missing from catalog': '目錄中找不到',
-    'Chroma / Video Filters': '色鍵 / 視訊濾鏡'
+    'Chroma / Video Filters': '色鍵 / 視訊濾鏡',
+    /* Outbound publish controls */
+    'Publish media source': '發佈媒體來源',
+    'Local media file so the destination can publish live': '可讓目的地直播發佈的本機媒體檔案',
+    'Publish now': '立即發佈',
+    'Publish status:': '發佈狀態：',
+    'Publishing': '發佈中',
+    'No publisher running': '未執行發佈器',
+    'No media source': '未設定媒體來源',
+    'Publish failures': '發佈失敗',
+    'Publisher warnings': '發佈器警告',
+    'Stopped': '已停止',
+    'Failed': '失敗'
   };
 
   function detectLanguage() {
@@ -490,6 +503,7 @@
     stats: null, latency: null, outputs: null, streaming: null, speedtest: null, settings: null,
     study: { meters: null, avSync: null, transitionBank: null, multistream: null, program: null },
     encoderPresets: null,
+    publish: null,
     online: false, everConnected: false, lastError: null
   };
   var speedDurations = Object.assign({}, DEFAULT_SPEEDS);
@@ -504,6 +518,7 @@
     selectedDestination: null,
     selectedPresetId: null,
     presetFilter: '',
+    publishSources: {},
     keyingLayer: 0,
     prefsPage: 'general',
     updateCheck: null
@@ -519,8 +534,8 @@
     ctx: null,
     nodes: { preview: null, master: null },
     failed: {},
-    preview: { key: null, path: null, kind: null, el: null },
-    program: { key: null, path: null, kind: null, el: null }
+    preview: { key: null, path: null, kind: null, el: null, keyCanvas: null, keying: null, keyLoop: 0 },
+    program: { key: null, path: null, kind: null, el: null, keyCanvas: null, keying: null, keyLoop: 0 }
   };
   var meter = { raf: 0 };
 
@@ -769,6 +784,169 @@
 
   function mediaUrl(path) { return '/api/v1/media?path=' + encodeURIComponent(path); }
 
+  /* ---------- live monitor keying (canvas, mirrors ProgramConfig layer keying) ---------- */
+
+  function monitorKeyingForLayer(layerIndex) {
+    if (layerIndex == null || layerIndex < 0) return null;
+    var inputs = programInputs();
+    if (layerIndex >= inputs.length) return null;
+    var k = keyingFromInput(inputs[layerIndex]);
+    if (k && (k.chroma || k.luma || k.preserveAlpha)) return k;
+    return null;
+  }
+
+  function keyColorToRgb(raw) {
+    var s = String(raw || '').trim().toLowerCase();
+    var names = {
+      green: '00ff00', blue: '0000ff', red: 'ff0000', white: 'ffffff', black: '000000',
+      yellow: 'ffff00', cyan: '00ffff', aqua: '00ffff', magenta: 'ff00ff', fuchsia: 'ff00ff',
+      gray: '808080', grey: '808080', orange: 'ffa500', purple: '800080', lime: '00ff00',
+      navy: '000080', teal: '008080', maroon: '800000', olive: '808000', silver: 'c0c0c0'
+    };
+    if (names[s]) s = names[s];
+    if (s.indexOf('#') === 0) s = s.slice(1);
+    else if (s.indexOf('0x') === 0) s = s.slice(2);
+    if (!/^[0-9a-f]{6}$/.test(s)) return { r: 0, g: 255, b: 0 };
+    return {
+      r: parseInt(s.slice(0, 2), 16),
+      g: parseInt(s.slice(2, 4), 16),
+      b: parseInt(s.slice(4, 6), 16)
+    };
+  }
+
+  function stopKeyLoop(role) {
+    var st = mediaState[role];
+    if (!st) return;
+    if (st.keyLoop) {
+      window.cancelAnimationFrame(st.keyLoop);
+      st.keyLoop = 0;
+    }
+  }
+
+  function drawKeyedFrame(role) {
+    var st = mediaState[role];
+    if (!st || !st.el || !st.keyCanvas || !st.keying) return;
+    var node = st.el, canvas = st.keyCanvas, keying = st.keying;
+    var w = 0, h = 0;
+    if (node.tagName === 'IMG') {
+      if (!node.complete || !node.naturalWidth) return;
+      w = node.naturalWidth;
+      h = node.naturalHeight;
+    } else if (node.tagName === 'VIDEO') {
+      if (node.readyState < 2 || !node.videoWidth) return;
+      w = node.videoWidth;
+      h = node.videoHeight;
+    } else {
+      return;
+    }
+    var scale = Math.min(1, 640 / w);
+    var cw = Math.max(1, Math.round(w * scale));
+    var ch = Math.max(1, Math.round(h * scale));
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    var ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.clearRect(0, 0, cw, ch);
+    try { ctx.drawImage(node, 0, 0, cw, ch); } catch (e) { return; }
+    // Alpha-only passthrough: drawImage already preserves source transparency.
+    if (!keying.chroma && !keying.luma) return;
+    var img;
+    try { img = ctx.getImageData(0, 0, cw, ch); } catch (e) { return; }
+    var data = img.data;
+    var key = keying.chroma ? keyColorToRgb(keying.chroma.color) : null;
+    var sim = keying.chroma ? Math.max(0, Math.min(1, Number(keying.chroma.similarity) || 0)) : 0;
+    var blend = keying.chroma ? Math.max(0, Math.min(1, Number(keying.chroma.blend) || 0)) : 0;
+    var despill = !!(keying.chroma && keying.chroma.despill);
+    var despillGreen = despill && key && key.g >= key.r && key.g >= key.b;
+    var despillBlue = despill && key && key.b > key.g && key.b >= key.r;
+    var threshold = keying.luma ? Math.max(0, Math.min(1, Number(keying.luma.threshold) || 0)) : 0;
+    var tolerance = keying.luma ? Math.max(0, Math.min(1, Number(keying.luma.tolerance) || 0)) : 0;
+    var softness = keying.luma ? Math.max(0, Math.min(1, Number(keying.luma.softness) || 0)) : 0;
+    for (var i = 0; i < data.length; i += 4) {
+      var r = data[i], g = data[i + 1], b = data[i + 2];
+      var mask = 1;
+      if (keying.chroma && key) {
+        var dr = r - key.r, dg = g - key.g, db = b - key.b;
+        var dist = Math.sqrt((dr * dr + dg * dg + db * db) / 3) / 255;
+        if (dist <= sim) mask = 0;
+        else if (blend > 0 && dist < sim + blend) mask = Math.min(mask, (dist - sim) / blend);
+        if (despillGreen && g > Math.max(r, b)) g = Math.round(Math.max(r, b));
+        if (despillBlue && b > Math.max(r, g)) b = Math.round(Math.max(r, g));
+      }
+      if (keying.luma) {
+        var luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        var low = threshold - tolerance;
+        if (luma <= low) {
+          mask = 0;
+        } else if (tolerance > 0 && luma < threshold + tolerance) {
+          var lm = (luma - low) / (2 * tolerance);
+          if (softness > 0) lm = lm * lm * (3 - 2 * lm);
+          mask = Math.min(mask, lm);
+        }
+      }
+      if (mask < 1 || g !== data[i + 1] || b !== data[i + 2]) {
+        data[i] = r;
+        data[i + 1] = g;
+        data[i + 2] = b;
+        data[i + 3] = Math.round(data[i + 3] * Math.max(0, Math.min(1, mask)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  function ensureKeyLoop(role) {
+    var st = mediaState[role];
+    if (!st || st.keyLoop || st.kind !== 'video') return;
+    function frame() {
+      st.keyLoop = 0;
+      if (!st.el || !st.keyCanvas || st.keyCanvas.hidden || !st.keying || st.kind !== 'video') return;
+      drawKeyedFrame(role);
+      st.keyLoop = window.requestAnimationFrame(frame);
+    }
+    st.keyLoop = window.requestAnimationFrame(frame);
+  }
+
+  function applyMonitorKeying(role, node, kind, keying) {
+    var st = mediaState[role];
+    if (!st) return;
+    if (!node || (kind !== 'image' && kind !== 'video') || !keying) {
+      stopKeyLoop(role);
+      st.keying = null;
+      if (st.keyCanvas) {
+        st.keyCanvas.hidden = true;
+        if (st.keyCanvas.parentNode) st.keyCanvas.parentNode.removeChild(st.keyCanvas);
+        st.keyCanvas = null;
+      }
+      if (node && node.style) node.style.visibility = '';
+      return;
+    }
+    if (!st.keyCanvas || st.keyCanvas.parentNode !== node.parentNode) {
+      if (st.keyCanvas && st.keyCanvas.parentNode) st.keyCanvas.parentNode.removeChild(st.keyCanvas);
+      var canvas = document.createElement('canvas');
+      canvas.className = 'stage-media-el stage-media-keyed';
+      canvas.setAttribute('aria-label', 'Keyed monitor preview');
+      canvas.hidden = true;
+      if (node.parentNode) node.parentNode.appendChild(canvas);
+      st.keyCanvas = canvas;
+    }
+    st.keying = keying;
+    st.keyCanvas.hidden = false;
+    if (node.style) node.style.visibility = 'hidden';
+    if (kind === 'image') {
+      stopKeyLoop(role);
+      if (node.complete && node.naturalWidth) drawKeyedFrame(role);
+      else if (!node.getAttribute('data-key-listener')) {
+        node.setAttribute('data-key-listener', '1');
+        node.addEventListener('load', function () { drawKeyedFrame(role); });
+      }
+    } else {
+      ensureKeyLoop(role);
+      drawKeyedFrame(role);
+    }
+  }
+
   function slateHtml(shot, message, variant) {
     var isLive = variant === 'program';
     var name = shot ? (shot.name || ('Shot ' + shot.id)) : 'No shot';
@@ -949,23 +1127,29 @@
 
   function destroyPreviewElement() {
     var p = mediaState.preview;
+    stopKeyLoop('preview');
     if (p.el) {
       try { p.el.pause(); } catch (e) { /* ignore */ }
       detachAnalyser('preview');
       p.el = null;
     }
     p.kind = null;
+    p.keyCanvas = null;
+    p.keying = null;
     if (el.previewMediaHost) el.previewMediaHost.innerHTML = '';
   }
 
   function destroyProgramElement() {
     var g = mediaState.program;
+    stopKeyLoop('program');
     if (g.el) {
       try { g.el.pause(); } catch (e) { /* ignore */ }
       detachAnalyser('master');
       g.el = null;
     }
     g.kind = null;
+    g.keyCanvas = null;
+    g.keying = null;
     if (el.programMediaHost) el.programMediaHost.innerHTML = '';
   }
 
@@ -1005,6 +1189,7 @@
         if (kind === 'video' || kind === 'audio') attachAnalyser(node, 'preview');
       }
     }
+    applyMonitorKeying('preview', p.el, p.kind, monitorKeyingForLayer(ui.selectedLayer));
     var showMedia = usable && kind !== 'audio';
     if (el.previewMediaHost) {
       el.previewMediaHost.hidden = !showMedia;
@@ -1071,6 +1256,7 @@
         }
       }
     }
+    applyMonitorKeying('program', g.el, g.kind, monitorKeyingForLayer(primary.layer));
     var showMedia = usable && kind !== 'audio';
     if (el.programMediaHost) {
       el.programMediaHost.hidden = !showMedia;
@@ -1089,7 +1275,7 @@
       setHtml(el.programCaption,
         '<span class="caption-label">Live · ' + esc(primary.name) + '</span>' +
         '<span class="caption-title">' + esc(capName) + '</span>' +
-        '<span class="caption-meta">#' + primary.shotId + (shot && shot.kind ? ' · ' + esc(shot.kind) : '') + (path ? ' · ' + esc(baseName(path)) : ' · slate') + '</span>');
+        '<span class="caption-meta">#' + primary.shotId + (shot && shot.kind ? ' · ' + esc(shot.kind) : '') + (path ? ' · ' + esc(baseName(path)) : ' · slate') + (monitorKeyingForLayer(primary.layer) ? ' · keyed' : '') + '</span>');
     }
   }
 
@@ -1464,6 +1650,7 @@
       var bits = ['Shot #' + shot.id, 'on ' + lname];
       if (shot.kind) bits.push(shot.kind);
       bits.push(shot.media ? ('media: ' + baseName(shot.media)) : 'generated slate');
+      if (monitorKeyingForLayer(layer)) bits.push('keyed');
       el.previewShotMeta.textContent = bits.join(' · ');
       el.previewShotName.classList.remove('is-empty');
       setHtml(el.previewCaption,
@@ -1956,6 +2143,31 @@
     };
   }
 
+  function publishRecordFor(dest) {
+    var pub = state.publish;
+    var list = (pub && Array.isArray(pub.publishers)) ? pub.publishers : [];
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].destination === dest) return list[i];
+    return null;
+  }
+
+  function publishStatusText(rec) {
+    if (!rec) return t('No publisher running');
+    if (rec.status === 'publishing') {
+      return t('Publishing') + ' · PID ' + (rec.pid != null ? rec.pid : '?') + ' · ' + String(rec.outputFormat || '').toUpperCase();
+    }
+    if (rec.status === 'failed') return t('Failed') + ': ' + (rec.error || 'ffmpeg');
+    if (rec.status === 'stopped') return t('Stopped') + (rec.stoppedMs != null ? ' · ' + fmtClock(rec.stoppedMs) : '');
+    return String(rec.status || t('No publisher running'));
+  }
+
+  function publishSourceFor(dest) {
+    if (dest && ui.publishSources[dest]) return String(ui.publishSources[dest]).trim();
+    if (el.destEditSource && el.destEditForm && el.destEditForm.getAttribute('data-destination') === dest) {
+      return el.destEditSource.value.trim();
+    }
+    return '';
+  }
+
   function renderDestinationEditor(sel, entry) {
     var form = el.destEditForm;
     if (!form) return;
@@ -1984,6 +2196,7 @@
     setVal(el.destEditAudioMap, entry.audioTrackMap || 'auto');
     setVal(el.destEditBitrate, String(entry.bitrateKbps != null ? entry.bitrateKbps : 6000));
     setVal(el.destEditLocation, entry.location || '');
+    if (el.destEditSource) setVal(el.destEditSource, ui.publishSources[sel] || '');
     setVal(el.destEditDelay, String(entry.streamDelayMs != null ? entry.streamDelayMs : 0));
     setText(el.destEditMemory, (entry.estimatedMemoryMb != null ? entry.estimatedMemoryMb : 0) + ' MB');
     setChk(el.destEditCaptions, !!entry.captionsCea608);
@@ -2039,9 +2252,24 @@
       var actionBtn = selActive
         ? '<button class="btn btn-danger-ghost" type="button" data-action="stop-broadcast">Stop broadcast</button>'
         : '<button class="btn btn-primary" type="button" data-action="start-broadcast" data-destination="' + esc(selected) + '">Start broadcast</button>';
+      var publishBtn = selActive
+        ? ''
+        : '<button class="btn" type="button" data-action="publish-destination" data-destination="' + esc(selected) + '" title="Start an ffmpeg publisher as well as the broadcast">' + esc(t('Publish now')) + '</button>';
       var selEntry = entryByDest[selected] || fallbackEntry(selected);
       var keyText = selEntry.streamKey ? '•••••••• (set)' : 'none';
       var memoryText = (selEntry.estimatedMemoryMb != null ? selEntry.estimatedMemoryMb : 0) + ' MB';
+      var pubRec = publishRecordFor(selected);
+      var pubText = publishStatusText(pubRec);
+      var pubList = [];
+      if (pubRec) {
+        if (pubRec.error) pubList.push(pubRec.error);
+        if (Array.isArray(pubRec.warnings)) pubList = pubList.concat(pubRec.warnings);
+      }
+      var pubWarnHtml = pubList.length
+        ? '<div class="dest-warnings">' + pubList.map(function (w) {
+            return '<div class="dest-warning-row"><span class="dest-warning-dot" aria-hidden="true"></span><span>' + esc(w) + '</span></div>';
+          }).join('') + '</div>'
+        : '';
       var detailHtml =
         '<div class="prop-row"><span class="prop-label">Name:</span><span class="prop-value" title="' + esc(selected) + '">' + esc((selEntry && selEntry.name) || selected) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Target:</span><span class="prop-value prop-mono" title="' + esc(selEntry.target || '') + '">' + esc(selEntry.target || '') + '</span></div>' +
@@ -2051,11 +2279,13 @@
         '<div class="prop-row"><span class="prop-label">Output format:</span><span class="prop-value prop-mono">' + esc(String(selEntry.outputFormat || '—').toUpperCase()) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Bitrate:</span><span class="prop-value prop-mono">' + esc((selEntry.bitrateKbps != null ? selEntry.bitrateKbps : '—') + ' kbps') + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Estimated memory:</span><span class="prop-value prop-mono">' + esc(memoryText) + '</span></div>' +
+        '<div class="prop-row"><span class="prop-label">Publish status:</span><span class="prop-value" id="dest-publish-status">' + esc(pubText) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Destination:</span><span class="prop-value prop-mono" title="' + esc(selected) + '">' + esc(selected) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">State:</span><span class="dest-state ' + stateClass + '">' + esc(stateText) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Active output:</span><span class="prop-value prop-mono">' + esc(activeDest || 'none') + '</span></div>' +
-        '<div class="dest-detail-actions">' + actionBtn + '</div>' +
-        (broadcast && activeDest && !selActive ? '<p class="field-hint">Broadcast is live on ' + esc(activeDest) + '; starting here replaces it (single active output).</p>' : '');
+        '<div class="dest-detail-actions">' + actionBtn + publishBtn + '</div>' +
+        (broadcast && activeDest && !selActive ? '<p class="field-hint">Broadcast is live on ' + esc(activeDest) + '; starting here replaces it (single active output).</p>' : '') +
+        pubWarnHtml;
       setHtml(el.destDetail, detailHtml);
     }
     renderDestinationEditor(selInList ? selected : null, selInList ? (entryByDest[selected] || fallbackEntry(selected)) : null);
@@ -2398,7 +2628,8 @@
         getJson('/api/v1/transition-bank'),
         getJson('/api/v1/multistream'),
         getJson('/api/v1/program'),
-        getJson('/api/v1/encoder-presets')
+        getJson('/api/v1/encoder-presets'),
+        getJson('/api/v1/publish')
       ]);
       state.stats = results[0];
       state.latency = results[1];
@@ -2412,6 +2643,7 @@
       state.study.multistream = results[9];
       state.study.program = results[10];
       state.encoderPresets = results[11] || state.encoderPresets;
+      state.publish = results[12] || state.publish;
       if (!state.online && state.everConnected) logEvent('ok', 'State feed reconnected');
       else if (!state.everConnected) logEvent('ok', 'Connected to the local state feed');
       state.online = true;
@@ -2783,6 +3015,7 @@
     var data = await act('output', payload);
     if (el.destEditSave) el.destEditSave.disabled = false;
     if (data) {
+      if (el.destEditSource) ui.publishSources[dest] = el.destEditSource.value.trim();
       if (data.outputs) state.outputs = data.outputs;
       toast(t('Destination updated.'), 'ok');
     }
@@ -2861,11 +3094,13 @@
     if (delayRaw !== '') payload.stream_delay_ms = Number(delayRaw);
     payload.captions_cea608 = !!el.addDestCaptions.checked;
     payload.add_to_multistream = !!el.addDestMultistream.checked;
+    var sourceText = el.addDestSource ? el.addDestSource.value.trim() : '';
     if (el.addDestSubmit) el.addDestSubmit.disabled = true;
     var data = await act('output', payload);
     if (el.addDestSubmit) el.addDestSubmit.disabled = false;
     if (data) {
       var dest = data.destination || target;
+      if (sourceText) ui.publishSources[dest] = sourceText;
       ui.selectedDestination = dest;
       if (data.outputs) state.outputs = data.outputs;
       toast(t('Destination added: ') + dest, 'ok');
@@ -3361,10 +3596,34 @@
 
   async function onStartBroadcast(dest) {
     if (!dest) return;
-    var data = await act('output', { action: 'start-broadcast', destination: dest });
+    var payload = { action: 'start-broadcast', destination: dest };
+    var source = publishSourceFor(dest);
+    if (source) payload.source = source;
+    var data = await act('output', payload);
     if (data) {
       ui.selectedDestination = dest;
-      toast('Broadcasting to ' + dest, 'ok');
+      if (data.outputs) state.outputs = data.outputs;
+      if (data.publish) {
+        toast(t('Publishing') + ' → ' + dest + ' · PID ' + (data.publish.pid || '?'), 'ok');
+      } else {
+        toast('Broadcasting to ' + dest, 'ok');
+      }
+    }
+    await poll();
+  }
+
+  async function onPublishDestination(dest) {
+    if (!dest) return;
+    var payload = { action: 'publish', destination: dest };
+    var source = publishSourceFor(dest);
+    if (source) payload.source = source;
+    var data = await act('output', payload);
+    if (data) {
+      ui.selectedDestination = dest;
+      if (data.outputs) state.outputs = data.outputs;
+      if (data.publish) {
+        toast(t('Publishing') + ' → ' + dest + ' · PID ' + (data.publish.pid || '?'), 'ok');
+      }
     }
     await poll();
   }
@@ -3917,6 +4176,8 @@
   el.destDetail.addEventListener('click', function (ev) {
     var start = ev.target.closest('[data-action="start-broadcast"]');
     if (start) { onStartBroadcast(start.getAttribute('data-destination')); return; }
+    var pub = ev.target.closest('[data-action="publish-destination"]');
+    if (pub) { onPublishDestination(pub.getAttribute('data-destination')); return; }
     var stop = ev.target.closest('[data-action="stop-broadcast"]');
     if (stop) { onStopBroadcast(); return; }
   });
@@ -3941,6 +4202,12 @@
     });
   }
   if (el.destEditRemove) el.destEditRemove.addEventListener('click', function () { onRemoveDestination(); });
+  if (el.destEditSource) el.destEditSource.addEventListener('input', function () {
+    if (el.destEditForm) {
+      var d = el.destEditForm.getAttribute('data-destination');
+      if (d) ui.publishSources[d] = el.destEditSource.value.trim();
+    }
+  });
   if (el.destEditManagePresets) el.destEditManagePresets.addEventListener('click', function () {
     ui.selectedPresetId = el.destEditPreset.value || ui.selectedPresetId;
     openDialog('encoder-presets');

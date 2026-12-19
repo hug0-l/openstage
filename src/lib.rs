@@ -20,6 +20,7 @@ pub mod playlists;
 pub mod pm_rpc;
 pub mod presets;
 pub mod program;
+pub mod publish;
 pub mod settings;
 #[cfg(windows)]
 pub mod shm_mmap;

@@ -658,7 +658,7 @@ fn write_recording_marker(
 
 /// Parse a streaming destination request that may carry a separate `target` +
 /// `stream_key` (+ optional `protocol`) instead of a combined `destination`.
-fn parse_stream_target_request(
+pub(crate) fn parse_stream_target_request(
     obj: &Map<String, Value>,
 ) -> Result<Option<crate::outputs::DestinationEntry>, (u16, Value)> {
     let target_value = obj

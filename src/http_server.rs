@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::actions;
 use crate::automation::App;
@@ -116,6 +116,8 @@ pub struct ServerState {
     pub program: crate::program::ProgramConfig,
     /// Encoder preset catalog (built-in + user-saved custom presets).
     pub encoder_presets: crate::encoder_catalog::EncoderPresetStore,
+    /// Outbound ffmpeg live publishers (`/api/v1/publish`).
+    pub publish: crate::publish::PublishManager,
     /// Last successful program compositor render report.
     pub last_program_render: Option<Value>,
     /// Last real audio analysis report (`POST /api/v1/audio/analyze`).
@@ -148,10 +150,11 @@ impl ServerState {
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .map(|v| crate::multistream::MultistreamController::from_persist_json(&v))
             .unwrap_or_else(|| crate::multistream::MultistreamController::new(Default::default()));
-        let preset_path = std::env::var_os("OPENSTAGE_ENCODER_PRESETS_PATH")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| settings_path.as_ref().map(|p| p.with_file_name("encoder-presets.json")));
+        // Presets always persist: env override > settings sibling > default
+        // platform settings directory sibling (`encoder-presets.json`).
+        let preset_path = Some(crate::encoder_catalog::default_preset_path(
+            settings_path.as_deref(),
+        ));
         let encoder_presets = preset_path
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -177,6 +180,7 @@ impl ServerState {
             multistream,
             program: crate::program::ProgramConfig::default(),
             encoder_presets,
+            publish: crate::publish::PublishManager::new(),
             last_program_render: None,
             last_audio_analysis: None,
             program_render_count: 0,
@@ -615,6 +619,12 @@ impl ServerState {
             }
             return (405, json!({ "error": "method not allowed" }));
         }
+        if clean == "/api/v1/publish" || clean == "/api/v1/state/publish" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (200, self.publish.status_json());
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
         if clean == "/api/v1/audio/analysis" {
             if method.eq_ignore_ascii_case("GET") {
                 return (200, json!({ "analysis": self.last_audio_analysis }));
@@ -722,6 +732,320 @@ impl ServerState {
             .into_owned()
     }
 
+    // ---- outbound publish + multistream sync helpers -------------------
+
+    fn ms_destination_id(dest: &str) -> String {
+        format!("dest-{:016x}", crate::fnv1a64(dest.as_bytes()))
+    }
+
+    fn reconcile_publish(&mut self) {
+        let now = self.now_ms();
+        self.publish.reconcile(now, Some(&mut self.app.outputs));
+    }
+
+    /// Link/unlink a destination with the multistream controller according to
+    /// its `addToMultistream` flag. Auto-creates the default local session when
+    /// no session exists and a link is requested.
+    fn sync_multistream_destination(&mut self, dest: &str) -> Value {
+        let Some(entry) = self.app.outputs.destination_entry(dest).cloned() else {
+            return json!({ "ok": false, "linked": false, "error": format!("unknown destination: {dest}") });
+        };
+        let id = Self::ms_destination_id(dest);
+        if !entry.add_to_multistream {
+            let removed = self.multistream.remove_destination(&id);
+            if removed {
+                self.persist_multistream();
+            }
+            return json!({
+                "ok": true,
+                "linked": false,
+                "removed": removed,
+                "destinationId": id,
+            });
+        }
+        if self.multistream.session_id.is_none() {
+            let created = if self.multistream.base_url.is_some() {
+                self.multistream.remote_create_session(
+                    crate::multistream::DEFAULT_MULTISTREAM_SESSION_ID,
+                    crate::multistream::DEFAULT_MULTISTREAM_REGION,
+                    crate::multistream::DEFAULT_MULTISTREAM_SESSION_URL,
+                )
+            } else {
+                self.multistream
+                    .create_session(
+                        crate::multistream::DEFAULT_MULTISTREAM_SESSION_ID,
+                        crate::multistream::DEFAULT_MULTISTREAM_REGION,
+                        crate::multistream::DEFAULT_MULTISTREAM_SESSION_URL,
+                    )
+                    .map(|_| json!({ "transport": "offline", "status": null }))
+            };
+            if let Err(e) = created {
+                return json!({
+                    "ok": false,
+                    "linked": false,
+                    "destinationId": id,
+                    "error": e,
+                });
+            }
+        }
+        match self
+            .multistream
+            .remote_add_destination(&id, &entry.target, &entry.stream_key)
+        {
+            Ok(info) => {
+                self.persist_multistream();
+                json!({
+                    "ok": true,
+                    "linked": true,
+                    "destinationId": id,
+                    "transport": info.get("transport").cloned().unwrap_or(Value::Null),
+                    "status": info.get("status").cloned().unwrap_or(Value::Null),
+                })
+            }
+            Err(e) => {
+                self.persist_multistream();
+                json!({
+                    "ok": false,
+                    "linked": false,
+                    "destinationId": id,
+                    "error": e,
+                })
+            }
+        }
+    }
+
+    fn request_publish_destination(
+        &self,
+        obj: &Map<String, Value>,
+    ) -> Result<Option<String>, (u16, Value)> {
+        match crate::actions::parse_stream_target_request(obj) {
+            Ok(Some(entry)) => Ok(Some(entry.destination)),
+            Ok(None) => match obj.get("destination") {
+                Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_string())),
+                Some(Value::String(_)) => Err((400, json!({ "error": "'destination' must not be empty" }))),
+                Some(_) => Err((400, json!({ "error": "'destination' must be a string" }))),
+                None => Ok(None),
+            },
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Resolve the media source for a publisher: explicit `source`/`input`/
+    /// `media` body field, then a freshly rendered program out, destination
+    /// `location` when it is an existing file, configured program `out`, or the
+    /// last program render output when it exists.
+    fn resolve_publish_source(
+        &self,
+        entry: &crate::outputs::DestinationEntry,
+        obj: &Map<String, Value>,
+        rendered_out: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        for key in ["source", "input", "media", "publish_source", "publishSource"] {
+            if let Some(v) = obj.get(key) {
+                if v.is_null() {
+                    continue;
+                }
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| format!("'{key}' must be a string"))?
+                    .trim();
+                if !s.is_empty() {
+                    return Ok(Some(s.to_string()));
+                }
+            }
+        }
+        if let Some(out) = rendered_out {
+            if Path::new(out).is_file() {
+                return Ok(Some(out.to_string()));
+            }
+        }
+        let loc = entry.location.trim();
+        if !loc.is_empty() && Path::new(loc).is_file() {
+            return Ok(Some(loc.to_string()));
+        }
+        if let Some(out) = &self.program.out {
+            if Path::new(out).is_file() {
+                return Ok(Some(out.clone()));
+            }
+        }
+        if let Some(out) = self
+            .last_program_render
+            .as_ref()
+            .and_then(|r| r.get("out"))
+            .and_then(Value::as_str)
+        {
+            if Path::new(out).is_file() {
+                return Ok(Some(out.to_string()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Validate/plan and start a publisher for a registered destination.
+    /// When `require_source` is false and no source resolves, returns `Ok(None)`
+    /// (legacy broadcast-state-only behavior). Errors are `(status, body)`.
+    fn start_publisher_for(
+        &mut self,
+        dest: &str,
+        obj: &Map<String, Value>,
+        rendered_out: Option<&str>,
+        require_source: bool,
+    ) -> Result<Option<Value>, (u16, Value)> {
+        let Some(entry) = self.app.outputs.destination_entry(dest).cloned() else {
+            if require_source {
+                return Err((409, json!({ "error": format!("unknown destination: {dest}") })));
+            }
+            return Ok(None);
+        };
+        let source = match self.resolve_publish_source(&entry, obj, rendered_out) {
+            Ok(s) => s,
+            Err(e) => return Err((400, json!({ "error": e }))),
+        };
+        let Some(source) = source else {
+            if require_source {
+                return Err((
+                    400,
+                    json!({ "error": "'source' is required for live publish (or configure a destination location / program out file)" }),
+                ));
+            }
+            return Ok(None);
+        };
+        let preset = self.encoder_presets.find(&entry.encoding_preset);
+        let plan = match crate::publish::plan_publish(&entry, preset.as_ref(), &source) {
+            Ok(p) => p,
+            Err(e) => return Err((400, json!({ "error": e }))),
+        };
+        let now = self.now_ms();
+        // Single active broadcast: stop a publisher on another destination first
+        // (this also clears its broadcast state so a failure cannot leave a
+        // stale live state behind).
+        if let Some(old) = self.publish.active_destination() {
+            if old != dest {
+                self.publish.stop(&old, now, Some(&mut self.app.outputs));
+            }
+        }
+        match self.publish.start(plan, now) {
+            Ok(record) => Ok(Some(record.to_json())),
+            Err(e) => {
+                let status = if e.starts_with("capacity:") { 429 } else { 400 };
+                Err((status, json!({ "error": e })))
+            }
+        }
+    }
+
+    /// Dedicated `publish` output action: starts the publisher and activates
+    /// the broadcast destination in `OutputState`.
+    fn action_publish(&mut self, obj: &Map<String, Value>) -> (u16, Value) {
+        let dest = match self.request_publish_destination(obj) {
+            Ok(Some(d)) => d,
+            Ok(None) => {
+                return (
+                    400,
+                    json!({ "error": "'destination' or 'target' is required for this action" }),
+                )
+            }
+            Err(e) => return e,
+        };
+        let record = match self.start_publisher_for(&dest, obj, None, true) {
+            Ok(Some(rec)) => rec,
+            Ok(None) => return (400, json!({ "error": "no publisher started" })),
+            Err(e) => return e,
+        };
+        if let Err(e) = self.app.outputs.start_broadcast(&dest) {
+            let now = self.now_ms();
+            self.publish.stop(&dest, now, None);
+            return (409, json!({ "error": e }));
+        }
+        let now = self.now_ms();
+        self.publish.stop_except(&dest, now);
+        (
+            200,
+            json!({
+                "ok": true,
+                "action": "publish",
+                "destination": dest,
+                "publish": record,
+                "publishStatus": self.publish.status_json(),
+                "outputs": crate::http::state_outputs(&self.app.outputs),
+            }),
+        )
+    }
+
+    /// `unpublish` / `stop-publish`: stop one destination publisher (and its
+    /// broadcast state) or all publishers when no destination is supplied.
+    fn action_unpublish(&mut self, obj: &Map<String, Value>) -> (u16, Value) {
+        let dest = match self.request_publish_destination(obj) {
+            Ok(d) => d,
+            Err(e) => return e,
+        };
+        let now = self.now_ms();
+        if let Some(dest) = dest {
+            let stopped = self.publish.stop(&dest, now, Some(&mut self.app.outputs));
+            if self.app.outputs.active_stream_destination.as_deref() == Some(dest.as_str()) {
+                self.app.outputs.stop_broadcast();
+            }
+            let mut value = json!({
+                "ok": true,
+                "action": "unpublish",
+                "destination": dest,
+                "stopped": stopped.is_some(),
+                "publishStatus": self.publish.status_json(),
+                "outputs": crate::http::state_outputs(&self.app.outputs),
+            });
+            if let Some(rec) = stopped {
+                if let Some(m) = value.as_object_mut() {
+                    m.insert("publish".into(), rec.to_json());
+                }
+            }
+            (200, value)
+        } else {
+            let stopped = self.publish.stop_all(now, Some(&mut self.app.outputs));
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "action": "unpublish",
+                    "stopped": !stopped.is_empty(),
+                    "stoppedPublishers": stopped.iter().map(crate::publish::PublishRecord::to_json).collect::<Vec<_>>(),
+                    "publishStatus": self.publish.status_json(),
+                    "outputs": crate::http::state_outputs(&self.app.outputs),
+                }),
+            )
+        }
+    }
+
+    /// `POST /api/v1/publish`: `status`/`list`, `publish`/`start`, `unpublish`/`stop`.
+    fn post_publish_endpoint(&mut self, body: &[u8]) -> (u16, Value) {
+        let parsed: Value = if body.iter().all(|b| b.is_ascii_whitespace()) {
+            json!({})
+        } else {
+            match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+            }
+        };
+        let Some(obj) = parsed.as_object() else {
+            return (400, json!({ "error": "body must be a JSON object" }));
+        };
+        let action = match obj.get("action") {
+            None | Some(Value::Null) => "status",
+            Some(Value::String(s)) => s.trim(),
+            Some(_) => return (400, json!({ "error": "'action' must be a string" })),
+        };
+        match action {
+            "status" | "list" => {
+                self.reconcile_publish();
+                (200, self.publish.status_json())
+            }
+            "publish" | "start" => self.action_publish(obj),
+            "unpublish" | "stop" => self.action_unpublish(obj),
+            other => (
+                400,
+                json!({ "error": format!("unknown publish action '{other}' (expected status, publish, unpublish)") }),
+            ),
+        }
+    }
+
     /// Handle `POST /api/v1/actions/output`: `configure-program` stores the
     /// compositor configuration; `start-broadcast` / `toggle-record` (when
     /// starting) invoke the ffmpeg program compositor when inputs are
@@ -818,6 +1142,32 @@ impl ServerState {
                 }),
             );
         }
+        self.reconcile_publish();
+        if action == "publish" {
+            return self.action_publish(obj);
+        }
+        if action == "unpublish" || action == "stop-publish" {
+            return self.action_unpublish(obj);
+        }
+        if action == "stop-broadcast" {
+            let now = self.now_ms();
+            let stopped = self.publish.stop_all(now, None);
+            let (status, mut value) = self.route_actions("/api/v1/actions/output", body);
+            if status == 200 {
+                if let Some(m) = value.as_object_mut() {
+                    m.insert("publishStatus".into(), self.publish.status_json());
+                    match stopped.last() {
+                        Some(rec) => {
+                            m.insert("publish".into(), rec.to_json());
+                        }
+                        None => {
+                            m.insert("publish".into(), Value::Null);
+                        }
+                    }
+                }
+            }
+            return (status, value);
+        }
         // Destination add/update requests that name an encoding preset are
         // enriched with the catalog preset snapshot and default bitrate.
         let mut enriched_body: Option<Vec<u8>> = None;
@@ -857,6 +1207,64 @@ impl ServerState {
             }
         }
         let forward: &[u8] = enriched_body.as_deref().unwrap_or(body);
+        if action == "add-destination" || action == "update-destination" {
+            let (status, mut value) = self.route_actions("/api/v1/actions/output", forward);
+            if status == 200 {
+                if let Some(dest) = value
+                    .get("destination")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                {
+                    let sync = self.sync_multistream_destination(&dest);
+                    let ms_state = self.multistream.to_json();
+                    if let Some(m) = value.as_object_mut() {
+                        m.insert("multistreamSync".into(), sync);
+                        m.insert("multistream".into(), ms_state);
+                    }
+                }
+            }
+            return (status, value);
+        }
+        if action == "remove-destination" {
+            let pre_dest = obj
+                .get("destination")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let (status, mut value) = self.route_actions("/api/v1/actions/output", forward);
+            if status == 200 {
+                let dest = pre_dest.or_else(|| {
+                    value
+                        .get("destination")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                });
+                if let Some(dest) = dest {
+                    let now = self.now_ms();
+                    let stopped = self.publish.stop(&dest, now, None);
+                    let id = Self::ms_destination_id(&dest);
+                    let removed = self.multistream.remove_destination(&id);
+                    if removed {
+                        self.persist_multistream();
+                    }
+                    let publish_status = self.publish.status_json();
+                    let ms_state = self.multistream.to_json();
+                    if let Some(m) = value.as_object_mut() {
+                        m.insert("publishStatus".into(), publish_status);
+                        if let Some(rec) = stopped {
+                            m.insert("publish".into(), rec.to_json());
+                        }
+                        m.insert(
+                            "multistreamSync".into(),
+                            json!({ "ok": true, "removed": removed, "destinationId": id }),
+                        );
+                        m.insert("multistream".into(), ms_state);
+                    }
+                }
+            }
+            return (status, value);
+        }
         let is_start = action == "start-broadcast"
             || (action == "toggle-record" && !self.app.outputs.record_to_disk);
         if !is_start {
@@ -867,41 +1275,91 @@ impl ServerState {
         if let Err(e) = effective.apply_json(obj) {
             return (400, json!({ "error": e }));
         }
-        if effective.inputs.is_empty() {
-            return self.route_actions("/api/v1/actions/output", forward);
-        }
-        let out = self.derive_program_out(action, effective.out.as_deref());
-        let render_options = crate::program::render_options_from_json(obj);
-        let report = match crate::program::render_composite_with_options(
-            effective.width(),
-            effective.height(),
-            effective.duration_secs(),
-            effective.fps(),
-            &effective.inputs,
-            Path::new(&out),
-            &render_options,
-        ) {
-            Ok(mut r) => {
-                if let Some(m) = r.as_object_mut() {
-                    m.insert("triggeredBy".into(), json!(action));
-                    m.insert("status".into(), json!("rendered"));
+        let mut program_report: Option<Value> = None;
+        let mut rendered_out: Option<String> = None;
+        if !effective.inputs.is_empty() {
+            let out = self.derive_program_out(action, effective.out.as_deref());
+            let render_options = crate::program::render_options_from_json(obj);
+            let report = match crate::program::render_composite_with_options(
+                effective.width(),
+                effective.height(),
+                effective.duration_secs(),
+                effective.fps(),
+                &effective.inputs,
+                Path::new(&out),
+                &render_options,
+            ) {
+                Ok(mut r) => {
+                    if let Some(m) = r.as_object_mut() {
+                        m.insert("triggeredBy".into(), json!(action));
+                        m.insert("status".into(), json!("rendered"));
+                    }
+                    r
                 }
-                r
+                Err(e) => {
+                    let status = if e.starts_with("capacity:") { 429 } else { 400 };
+                    return (
+                        status,
+                        json!({ "error": format!("program render failed: {e}"), "programRender": { "ok": false, "error": e } }),
+                    );
+                }
+            };
+            self.program_render_count = self.program_render_count.saturating_add(1);
+            self.last_program_render = Some(report.clone());
+            rendered_out = Some(out);
+            program_report = Some(report);
+        }
+        let mut publish_dest: Option<String> = None;
+        let mut publish_record: Option<Value> = None;
+        if action == "start-broadcast" {
+            match self.request_publish_destination(obj) {
+                Ok(Some(dest)) => {
+                    match self.start_publisher_for(
+                        &dest,
+                        obj,
+                        rendered_out.as_deref(),
+                        false,
+                    ) {
+                        Ok(Some(rec)) => {
+                            publish_dest = Some(dest);
+                            publish_record = Some(rec);
+                        }
+                        Ok(None) => {}
+                        Err(e) => return e,
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => return e,
             }
-            Err(e) => {
-                let status = if e.starts_with("capacity:") { 429 } else { 400 };
-                return (
-                    status,
-                    json!({ "error": format!("program render failed: {e}"), "programRender": { "ok": false, "error": e } }),
-                );
-            }
-        };
-        self.program_render_count = self.program_render_count.saturating_add(1);
-        self.last_program_render = Some(report.clone());
+        }
         let (status, mut value) = self.route_actions("/api/v1/actions/output", forward);
-        if status == 200 {
+        if status != 200 {
+            if let Some(dest) = publish_dest {
+                let now = self.now_ms();
+                self.publish.stop(&dest, now, None);
+            }
+            return (status, value);
+        }
+        if action == "start-broadcast" {
+            if let Some(dest) = &publish_dest {
+                let now = self.now_ms();
+                self.publish.stop_except(dest, now);
+            }
+            let publish_status = self.publish.status_json();
+            let started = publish_dest.is_some();
             if let Some(m) = value.as_object_mut() {
-                m.insert("programRender".into(), report);
+                if let Some(rep) = program_report {
+                    m.insert("programRender".into(), rep);
+                }
+                if let Some(rec) = publish_record {
+                    m.insert("publish".into(), rec);
+                }
+                m.insert("publisherStarted".into(), json!(started));
+                m.insert("publishStatus".into(), publish_status);
+            }
+        } else if let Some(m) = value.as_object_mut() {
+            if let Some(rep) = program_report {
+                m.insert("programRender".into(), rep);
             }
         }
         (status, value)
@@ -1410,6 +1868,9 @@ impl ServerState {
         if clean == "/api/v1/encoder-presets" {
             return self.post_encoder_presets(body);
         }
+        if clean == "/api/v1/publish" {
+            return self.post_publish_endpoint(body);
+        }
         if clean == "/api/v1/program/render" {
             let parsed: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
@@ -1693,6 +2154,9 @@ impl ServerState {
         let method = method.to_ascii_uppercase();
         // One real metric sample per served request.
         self.sample_metrics();
+        // Reap any publisher child that exited on its own and keep broadcast
+        // state consistent before serving/acting.
+        self.reconcile_publish();
         match method.as_str() {
             "GET" => {
                 if actions::is_action_path(clean) {
@@ -1725,6 +2189,7 @@ impl ServerState {
                         | "/api/v1/pm/rpc"
                         | "/api/v1/multistream"
                         | "/api/v1/encoder-presets"
+                        | "/api/v1/publish"
                         | "/api/v1/program/render"
                         | "/api/v1/stinger/render"
                 );

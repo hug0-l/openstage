@@ -126,10 +126,12 @@ explicit `encoder` is strict and `device` is NVENC numeric index or `any`.
 - **Encoder preset catalog**: `GET /api/v1/encoder-presets` lists the own built-in presets
   (formats, codecs, resolution, frame rate, bitrates, audio settings, estimated memory) plus
   custom presets and the selected id; `POST /api/v1/encoder-presets` supports `list`, `select`,
-  `save` and `delete`. Custom presets persist to `encoder-presets.json` next to the settings file
-  (`OPENSTAGE_ENCODER_PRESETS_PATH` overrides) and destination snapshots sync on save/delete. The
-  Encoder Presets dialog includes a **Filter visible presets** search, editor, Use for destination,
-  Save preset, Save as new and Delete preset.
+  `save` and `delete`. Custom presets persist out of the box to `encoder-presets.json`:
+  `OPENSTAGE_ENCODER_PRESETS_PATH` overrides, otherwise `encoder-presets.json` next to an explicit
+  settings path, otherwise next to the default settings path (`OPENSTAGE_SETTINGS_PATH` or the
+  platform settings directory). Destination snapshots sync on save/delete. The Encoder Presets
+  dialog includes a **Filter visible presets** search, editor, Use for destination, Save preset,
+  Save as new and Delete preset.
 - **Keying / Filters panel**: `POST /api/v1/actions/output` `configure-keying` stores chroma key
   (color/similarity/blend/despill), luma key (threshold/tolerance/softness) and alpha passthrough
   on a 0-based program layer (or appends a new layer when `layer` equals the current layer count
@@ -137,6 +139,35 @@ explicit `encoder` is strict and `device` is NVENC numeric index or `any`.
   (nested `keying` plus flattened fields), and are applied by program renders. The Keying / Filters
   dialog is available from the Inspector Chroma tab and Studio Tools and includes Render preview.
   Flattened chroma colors round-trip through the parser.
+- **Live monitor keying**: the Preview and Program monitors apply the configured program-layer
+  keying in the browser through a same-origin `<canvas>` pass (chroma color/similarity/blend/despill,
+  luma threshold/tolerance/softness and alpha passthrough). Keying is looked up per layer from
+  `ProgramConfig` (Preview uses the selected layer, Program the primary live layer); media elements
+  remain in place for transport/audio/analyser behaviour while the keyed canvas is shown, and the
+  monitor meta/caption marks keyed views. This browser pass is a client-side approximation of the
+  ffmpeg compositor (distance/softness/despill math differs slightly) and the ffmpeg render remains
+  authoritative.
+- **Outbound live publishing**: `POST /api/v1/actions/output` supports `publish` / `unpublish`
+  and `start-broadcast` with a media source (`source`/`input`/`media` body field, destination
+  `location` file, or the configured/rendered program out file); `stop-broadcast` stops the
+  publisher. A real ffmpeg child process publishes RTMP/RTMPS (FLV), SRT/RIST/MPEG-TS/UDP/RTP/TCP
+  (MPEG-TS) and local HLS (`.m3u8` manifest or directory with `index.m3u8` segments); `rtsp`,
+  `dash`, remote HLS URLs and `webrtc` return `400` validation errors for live publish. Publishers
+  carry PID/status/start/stop/exit code/error/warnings/command args, acquire a hardware-acceleration
+  capacity permit (429 on capacity refusal), run with low-priority process settings and stop
+  gracefully by writing `q` to ffmpeg stdin with a bounded wait before a forced kill. Each
+  destination with a resolvable source renders through the selected encoding preset snapshot.
+  `GET /api/v1/publish` (and `POST /api/v1/publish` `status`/`publish`/`unpublish`) exposes live
+  status, active destination, records and recent history. Output Settings adds a **Publish media
+  source** field, **Publish now**, and publish status/warning rows.
+- **Multistream destination linking**: adding or updating a destination with
+  `add_to_multistream` (default `true`) links it into the multistream controller with
+  `rtmp_url = target` and `rtmp_key = stream_key`; when no session exists the default local
+  session `openstage-session` (`region: default`, `transport: offline`) is created automatically
+  and an existing session is reused. Updates upsert by deterministic destination id, toggling the
+  flag off removes the controller destination, and removing an output destination unlinks it.
+  `multistreamSync` / `multistream` are returned by the output actions and `/api/v1/multistream`
+  stays in sync.
 
 ## License
 OpenStage source code is licensed under the Apache License 2.0 (see `LICENSE`). This is the

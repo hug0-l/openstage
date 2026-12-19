@@ -507,11 +507,22 @@ pub fn parse_protocol_name(name: &str) -> Result<&'static str, String> {
     }
 }
 
-/// Infer the streaming protocol from the target URL scheme/path.
+/// Infer the streaming protocol from the target URL scheme/path. Local paths
+/// ending in `.m3u8` are recognized as local HLS outputs.
 pub fn detect_protocol(target: &str) -> Option<&'static str> {
-    let lower = target.trim().to_ascii_lowercase();
-    let (scheme, rest) = lower.split_once("://")?;
-    if rest.trim().is_empty() || target.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let trimmed = target.trim();
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let Some((scheme, rest)) = lower.split_once("://") else {
+        // Local HLS manifest target (no URL scheme).
+        if lower.len() > ".m3u8".len() && lower.ends_with(".m3u8") {
+            return Some("hls");
+        }
+        return None;
+    };
+    if rest.trim().is_empty() {
         return None;
     }
     match scheme {
@@ -586,11 +597,41 @@ pub fn compose_stream_destination(
     if target.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("stream target must not contain whitespace or control characters".into());
     }
+    let key = stream_key.trim();
+    // Local HLS target (no URL scheme): `.m3u8` manifest path or directory
+    // with explicit protocol `hls`. A separate stream key is not supported.
     if !target.contains("://") {
-        return Err(
-            "stream target must include a scheme (rtmp://, rtmps://, srt://, rist://, http(s)://, rtsp://, udp://, rtp://, tcp://, webrtc://)"
-                .into(),
-        );
+        let requested = match protocol.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) if p.eq_ignore_ascii_case("auto") => None,
+            Some(p) => Some(parse_protocol_name(p)?),
+            None => None,
+        };
+        let inferred = detect_protocol(target);
+        let proto = match requested {
+            Some("hls") => "hls",
+            Some(other) => {
+                return Err(format!(
+                    "protocol '{other}' is not compatible with local target '{target}'"
+                ))
+            }
+            None => match inferred {
+                Some("hls") => "hls",
+                _ => {
+                    return Err(
+                        "stream target must include a scheme (rtmp://, rtmps://, srt://, rist://, http(s)://, rtsp://, udp://, rtp://, tcp://, webrtc://) or be a local .m3u8 HLS path"
+                            .into(),
+                    )
+                }
+            },
+        };
+        let _ = proto;
+        if !key.is_empty() {
+            return Err(
+                "stream key is not supported for a local HLS target; include it in the path if needed"
+                    .into(),
+            );
+        }
+        return Ok(DestinationEntry::new(target, target, "", "hls"));
     }
     let inferred = detect_protocol(target).ok_or_else(|| {
         format!(
@@ -616,7 +657,6 @@ pub fn compose_stream_destination(
             "protocol '{proto}' is not compatible with target scheme '{target}'"
         ));
     }
-    let key = stream_key.trim();
     if key.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("stream key must not contain whitespace or control characters".into());
     }
@@ -1312,5 +1352,36 @@ mod tests {
         assert_eq!(s.destinations, vec!["rtmp://studio/custom".to_string()]);
         assert!(s.destination_entry("rtmp://studio/primary").is_none());
         assert!(s.remove_destination("rtmp://studio/primary").is_err());
+    }
+
+    #[test]
+    fn local_hls_targets_are_recognized_and_composed() {
+        assert_eq!(detect_protocol("C:/out/hls/index.m3u8"), Some("hls"));
+        assert_eq!(detect_protocol("/var/media/live.m3u8"), Some("hls"));
+        assert_eq!(detect_protocol("relative/stream.M3U8"), Some("hls"));
+        assert_eq!(detect_protocol("C:/out/hlsdir"), None);
+        assert_eq!(detect_protocol("not a path.m3u8"), None);
+
+        let e = compose_stream_destination("C:/out/hls/index.m3u8", "", None).unwrap();
+        assert_eq!(e.destination, "C:/out/hls/index.m3u8");
+        assert_eq!(e.protocol, "hls");
+        let e = compose_stream_destination("C:/out/hlsdir", "", Some("hls")).unwrap();
+        assert_eq!(e.destination, "C:/out/hlsdir");
+        assert_eq!(e.protocol, "hls");
+        assert!(compose_stream_destination("C:/out/hlsdir", "", Some("rtmp")).is_err());
+        assert!(compose_stream_destination("C:/out/index.m3u8", "key", None).is_err());
+        assert!(compose_stream_destination("C:/out/index.m3u8", "", Some("srt")).is_err());
+        // HTTP(S) HLS/DASH composition is unchanged.
+        let e = compose_stream_destination("https://cdn.example/live", "hls-key", None).unwrap();
+        assert_eq!(e.destination, "https://cdn.example/live/hls-key");
+        assert_eq!(e.protocol, "hls");
+
+        let mut s = OutputState::new();
+        let d = s.add_stream_destination("C:/out/dir", "", Some("hls")).unwrap();
+        assert_eq!(d, "C:/out/dir");
+        assert_eq!(s.destination_entry(&d).unwrap().protocol, "hls");
+        assert!(s.add_destination("C:/out/legacy.m3u8"));
+        assert!(!s.add_destination("C:/out/legacy.m3u8"));
+        assert_eq!(s.destination_entry("C:/out/legacy.m3u8").unwrap().protocol, "hls");
     }
 }

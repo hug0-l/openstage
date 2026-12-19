@@ -37,6 +37,12 @@ pub const API_KEYS: [&str; 22] = [
     "selected",
 ];
 
+/// Default local session created on demand when an output destination with
+/// `addToMultistream` is registered and no session exists yet.
+pub const DEFAULT_MULTISTREAM_SESSION_ID: &str = "openstage-session";
+pub const DEFAULT_MULTISTREAM_REGION: &str = "default";
+pub const DEFAULT_MULTISTREAM_SESSION_URL: &str = "local://openstage";
+
 pub const LICENSE_LIMITS: [&str; 4] = [
     "max_multistream_duration",
     "max_multistream_kbps",
@@ -289,10 +295,12 @@ impl MultistreamController {
         Ok(())
     }
 
-    /// Add a destination, enforcing the destination/output limit.
+    /// Add (or update in place) a destination, enforcing the destination/output
+    /// limit only for new ids.
     pub fn add_destination(&mut self, id: &str, rtmp_url: &str, rtmp_key: &str) -> Result<(), String> {
-        if self.destinations.len() as u32 >= self.limits.max_active_destinations
-            || self.destinations.len() as u32 >= self.limits.max_outputs
+        if !self.destinations.contains_key(id)
+            && (self.destinations.len() as u32 >= self.limits.max_active_destinations
+                || self.destinations.len() as u32 >= self.limits.max_outputs)
         {
             self.log(format!("p_multistream_cannot_enable_destination {id}"));
             return Err("max_multistream_destinations reached".into());
@@ -308,6 +316,16 @@ impl MultistreamController {
             },
         );
         Ok(())
+    }
+
+    /// Remove a destination from the local controller state (idempotent).
+    pub fn remove_destination(&mut self, id: &str) -> bool {
+        let removed = self.destinations.remove(id).is_some();
+        self.failed_destinations.retain(|d| d != id);
+        if removed {
+            self.log(format!("Removed destination {id}"));
+        }
+        removed
     }
 
     /// Start the session: requires at least one destination and a started session.
@@ -530,8 +548,9 @@ impl MultistreamController {
         let Some(session) = self.session_id.clone() else {
             return Err("p_multistream_parent_not_started".into());
         };
-        if self.destinations.len() as u32 >= self.limits.max_active_destinations
-            || self.destinations.len() as u32 >= self.limits.max_outputs
+        if !self.destinations.contains_key(id)
+            && (self.destinations.len() as u32 >= self.limits.max_active_destinations
+                || self.destinations.len() as u32 >= self.limits.max_outputs)
         {
             self.log(format!("p_multistream_cannot_enable_destination {id}"));
             return Err("max_multistream_destinations reached".into());
@@ -939,5 +958,29 @@ mod tests {
         let empty = MultistreamController::from_persist_json(&json!({}));
         assert!(empty.session_id.is_none());
         assert!(empty.base_url.is_none());
+    }
+
+    #[test]
+    fn upsert_destination_updates_in_place_and_remove_cleans_failed() {
+        let mut c = MultistreamController::new(LicenseLimits { max_active_destinations: 1, max_outputs: 1, ..Default::default() });
+        c.create_session("s", "default", "local://session").unwrap();
+        c.add_destination("d1", "rtmp://a/live", "k1").unwrap();
+        assert_eq!(c.destinations.len(), 1);
+        // Same id updates fields even at the limit (no limit error).
+        c.add_destination("d1", "rtmp://b/live", "k2").unwrap();
+        assert_eq!(c.destinations.len(), 1);
+        assert_eq!(c.destinations["d1"].rtmp_url, "rtmp://b/live");
+        assert_eq!(c.destinations["d1"].rtmp_key, "k2");
+        // New id still respects the limit.
+        assert!(c.add_destination("d2", "rtmp://c/live", "k3").is_err());
+        // Remote offline path also upserts existing ids.
+        let r = c.remote_add_destination("d1", "rtmp://c/live", "k3").unwrap();
+        assert_eq!(r["transport"], "offline");
+        assert_eq!(c.destinations["d1"].rtmp_url, "rtmp://c/live");
+        c.destination_failed("d1", "timeout");
+        assert!(c.remove_destination("d1"));
+        assert!(c.destinations.is_empty());
+        assert!(c.failed_destinations.is_empty());
+        assert!(!c.remove_destination("d1"));
     }
 }

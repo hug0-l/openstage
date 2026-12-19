@@ -1699,3 +1699,8 @@ body.prefs-compact-shots .layer-row { padding-top: 8px; padding-bottom: 8px; }
   .preset-layout { grid-template-columns: minmax(0, 1fr); }
   .keying-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* live monitor keyed canvas + publish controls */
+.stage-media-keyed { position: absolute; inset: 0; width: 100% !important; height: 100% !important; display: block !important; background: transparent; z-index: 1; }
+.dest-detail-actions { flex-wrap: wrap; }
+.dest-detail-actions .btn { flex: 1 1 auto; }

@@ -6,11 +6,44 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 use openstage_core::http_server::{ServerConfig, ServerState};
 use openstage_core::settings::Settings;
 use openstage_core::Document;
 use serde_json::{json, Value};
+
+/// Serialises tests that temporarily set `OPENSTAGE_ENCODER_PRESETS_PATH`.
+static PRESET_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// Points custom-preset persistence at a private temp file for one test and
+/// restores the previous environment on drop.
+struct PresetEnvGuard {
+    dir: PathBuf,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl PresetEnvGuard {
+    fn new(name: &str) -> Self {
+        let dir = tmp_dir(name);
+        let prev = std::env::var_os(openstage_core::encoder_catalog::PRESET_PATH_ENV);
+        std::env::set_var(
+            openstage_core::encoder_catalog::PRESET_PATH_ENV,
+            dir.join("encoder-presets.json"),
+        );
+        Self { dir, prev }
+    }
+}
+
+impl Drop for PresetEnvGuard {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(openstage_core::encoder_catalog::PRESET_PATH_ENV, v),
+            None => std::env::remove_var(openstage_core::encoder_catalog::PRESET_PATH_ENV),
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
 
 fn ffmpeg_available() -> bool {
     Command::new("ffmpeg").args(["-version"]).output().map(|o| o.status.success()).unwrap_or(false)
@@ -892,6 +925,8 @@ fn destination_metadata_editor_remove_and_add_modal_api() {
 
 #[test]
 fn encoder_presets_endpoint_manage_and_destination_sync() {
+    let _lock = PRESET_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _env = PresetEnvGuard::new("presets_endpoint");
     let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
     let (st, cat) = get(&mut state, "/api/v1/encoder-presets");
     assert_eq!(st, 200, "{cat}");
@@ -1037,6 +1072,7 @@ fn encoder_presets_endpoint_manage_and_destination_sync() {
 
 #[test]
 fn encoder_presets_persist_with_settings_path() {
+    let _lock = PRESET_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tmp_dir("preset_persist");
     let settings_path = dir.join("settings.json");
     let mut state = ServerState::with_settings_path(&Settings::default(), ServerConfig::default(), Some(settings_path.clone()));
@@ -1257,12 +1293,12 @@ fn web_gui_exposes_output_editor_preset_manager_and_keying_panel() {
     for id in [
         "output-settings-dialog", "output-add-focus", "open-add-destination", "open-encoder-presets",
         "dest-edit-form", "dest-edit-name", "dest-edit-preset", "dest-edit-format", "dest-edit-audio-track",
-        "dest-edit-audio-map", "dest-edit-bitrate", "dest-edit-location", "dest-edit-delay", "dest-edit-memory",
+        "dest-edit-audio-map", "dest-edit-bitrate", "dest-edit-location", "dest-edit-source", "dest-edit-delay", "dest-edit-memory",
         "dest-edit-captions", "dest-edit-multistream", "dest-edit-warnings", "dest-edit-save", "dest-edit-remove",
         "dest-edit-manage-presets",
         "add-destination-dialog", "add-destination-form", "add-dest-name", "add-dest-target", "add-dest-key",
         "add-dest-protocol", "add-dest-preset", "add-dest-audio-track", "add-dest-audio-map", "add-dest-bitrate",
-        "add-dest-location", "add-dest-delay", "add-dest-captions", "add-dest-multistream", "add-dest-submit",
+        "add-dest-location", "add-dest-source", "add-dest-delay", "add-dest-captions", "add-dest-multistream", "add-dest-submit",
         "encoder-presets-dialog", "preset-filter-input", "preset-list", "preset-selected-label", "preset-count-label",
         "preset-form", "preset-id", "preset-name", "preset-group", "preset-format", "preset-video-codec",
         "preset-width", "preset-height", "preset-fps", "preset-bitrate", "preset-audio-codec",
@@ -1288,6 +1324,9 @@ fn web_gui_exposes_output_editor_preset_manager_and_keying_panel() {
         "configure-keying", "chroma_key", "luma_key", "preserve_alpha", "encoding_preset",
         "audio_track_map", "stream_delay_ms", "captions_cea608", "add_to_multistream",
         "estimatedMemoryMb", "Filter visible presets", "Filter visible presets",
+        "publish-destination", "function onPublishDestination", "/api/v1/publish", "publishStatusText",
+        "function drawKeyedFrame", "function applyMonitorKeying", "function monitorKeyingForLayer", "function keyColorToRgb",
+        "stage-media-keyed",
     ] {
         assert!(js.contains(hook), "app.js missing hook {hook}");
     }
@@ -1302,6 +1341,9 @@ fn web_gui_exposes_output_editor_preset_manager_and_keying_panel() {
         "'Audio track map': '音訊軌對應'",
         "'Enable chroma key': '啟用色鍵去背'",
         "'Preset name': '預設集名稱'",
+        "'Publish status:': '發佈狀態：'",
+        "'Publish media source': '發佈媒體來源'",
+        "'Publish now': '立即發佈'",
     ] {
         assert!(js.contains(dict_entry), "app.js missing zh-Hant dictionary entry {dict_entry}");
     }
@@ -1311,4 +1353,184 @@ fn web_gui_exposes_output_editor_preset_manager_and_keying_panel() {
         assert!(!lower.contains("https://"), "{name} must not contain external URLs");
         assert!(!lower.contains("licen"), "{name} must not contain product licensing UI");
     }
+    let css = state.handle_request("GET", "/ui/style.css", &[]).text();
+    assert!(css.contains(".stage-media-keyed"));
+}
+
+#[test]
+fn encoder_presets_default_path_env_override_save_reload() {
+    let _lock = PRESET_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = PresetEnvGuard::new("presets_default_path");
+    let preset_file = guard.dir.join("encoder-presets.json");
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, cat) = get(&mut state, "/api/v1/encoder-presets");
+    assert_eq!(st, 200, "{cat}");
+    assert_eq!(cat["customCount"], 0);
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/encoder-presets",
+        json!({"action": "save", "name": "Out of the box preset", "format": "ts", "video_codec": "hevc", "bitrate_kbps": 4200}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let saved_id = v["preset"]["id"].as_str().unwrap().to_string();
+    let (st, _) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "select", "id": saved_id}));
+    assert_eq!(st, 200);
+    assert!(preset_file.is_file(), "default-resolved preset file must exist: {}", preset_file.display());
+    drop(state);
+
+    // Reload with no settings path: the env override file is read back.
+    let mut reloaded = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, cat) = get(&mut reloaded, "/api/v1/encoder-presets");
+    assert_eq!(st, 200, "{cat}");
+    assert_eq!(cat["customCount"], 1);
+    assert_eq!(cat["selected"], saved_id);
+    let p = cat["presets"].as_array().unwrap().last().unwrap();
+    assert_eq!(p["name"], "Out of the box preset");
+    assert_eq!(p["format"], "ts");
+    assert_eq!(p["videoCodec"], "hevc");
+    assert_eq!(p["bitrateKbps"], 4200);
+
+    // Env override also wins over an explicit settings path.
+    let other_settings = guard.dir.join("other").join("settings.json");
+    let mut explicit = ServerState::with_settings_path(
+        &Settings::default(),
+        ServerConfig::default(),
+        Some(other_settings.clone()),
+    );
+    let (st, cat) = get(&mut explicit, "/api/v1/encoder-presets");
+    assert_eq!(st, 200, "{cat}");
+    assert_eq!(cat["customCount"], 1);
+    assert_eq!(cat["selected"], saved_id);
+    assert!(!other_settings.with_file_name("encoder-presets.json").exists());
+}
+
+#[test]
+fn destination_add_to_multistream_links_and_unlinks_session_and_destination() {
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "add-destination",
+            "target": "rtmp://studio/live",
+            "stream_key": "secret",
+            "protocol": "rtmp",
+            "name": "Primary"
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    let dest1 = v["destination"].as_str().unwrap().to_string();
+    assert_eq!(v["multistreamSync"]["ok"], true);
+    assert_eq!(v["multistreamSync"]["linked"], true);
+    let ms_id1 = v["multistreamSync"]["destinationId"].as_str().unwrap().to_string();
+    assert!(ms_id1.starts_with("dest-"));
+    assert_eq!(v["multistream"]["session"], "openstage-session");
+    assert_eq!(v["multistream"]["region"], "default");
+    assert_eq!(v["multistream"]["transport"], "offline");
+    let list = v["multistream"]["destinationsList"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["destinationId"], ms_id1);
+    assert_eq!(list[0]["rtmpUrl"], "rtmp://studio/live");
+    assert_eq!(list[0]["rtmpKey"], "secret");
+
+    // /api/v1/multistream reflects the link.
+    let (st, ms) = get(&mut state, "/api/v1/multistream");
+    assert_eq!(st, 200);
+    assert_eq!(ms["state"]["session"], "openstage-session");
+    assert_eq!(ms["state"]["destinationsList"].as_array().unwrap().len(), 1);
+
+    // add_to_multistream=false stays out of multistream state.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "add-destination",
+            "destination": "udp://239.0.0.1:5000",
+            "add_to_multistream": false
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    let dest2 = v["destination"].as_str().unwrap().to_string();
+    assert_eq!(v["multistreamSync"]["ok"], true);
+    assert_eq!(v["multistreamSync"]["linked"], false);
+    assert_eq!(v["multistream"]["destinationsList"].as_array().unwrap().len(), 1);
+
+    // Updating the flag to true links the destination; updating metadata keeps it linked.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "update-destination", "destination": dest2, "name": "Backup", "add_to_multistream": true}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["multistreamSync"]["linked"], true);
+    let list = v["multistream"]["destinationsList"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().any(|d| d["rtmpUrl"] == "udp://239.0.0.1:5000" && d["rtmpKey"] == ""));
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "update-destination", "destination": dest1, "audio_track": "track:2"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["multistreamSync"]["linked"], true);
+    assert_eq!(v["multistream"]["destinationsList"].as_array().unwrap().len(), 2);
+
+    // Toggling add_to_multistream off removes it from the controller state.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "update-destination", "destination": dest1, "add_to_multistream": false}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["multistreamSync"]["linked"], false);
+    assert_eq!(v["multistreamSync"]["removed"], true);
+    let list = v["multistream"]["destinationsList"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["rtmpUrl"], "udp://239.0.0.1:5000");
+
+    // Re-link dest1, then remove destinations: multistream state follows.
+    let (st, _) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "update-destination", "destination": dest1, "add_to_multistream": true}),
+    );
+    assert_eq!(st, 200);
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "remove-destination", "destination": dest2}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["multistreamSync"]["removed"], true);
+    assert_eq!(v["multistream"]["destinationsList"].as_array().unwrap().len(), 1);
+    assert_eq!(v["multistream"]["destinationsList"][0]["rtmpUrl"], "rtmp://studio/live");
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "remove-destination", "destination": dest1}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["multistream"]["destinationsList"].as_array().unwrap().len(), 0);
+    // Session itself remains available for later destinations.
+    assert_eq!(v["multistream"]["session"], "openstage-session");
+
+    // Existing multistream session is reused instead of auto-creating a default.
+    let mut state2 = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, _) = post(
+        &mut state2,
+        "/api/v1/multistream",
+        json!({"action": "create_session", "session_id": "custom-s1", "region": "eu", "url": "local://custom"}),
+    );
+    assert_eq!(st, 200);
+    let (st, v) = post(
+        &mut state2,
+        "/api/v1/actions/output",
+        json!({"action": "add-destination", "destination": "rtmp://studio/custom", "add_to_multistream": true}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["multistream"]["session"], "custom-s1");
+    assert_eq!(v["multistream"]["region"], "eu");
+    let list = v["multistream"]["destinationsList"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["rtmpUrl"], "rtmp://studio/custom");
 }

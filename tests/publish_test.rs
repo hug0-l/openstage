@@ -1,0 +1,481 @@
+//! End-to-end outbound publish tests: real local HLS output, a mock TCP
+//! MPEG-TS receiver, start-broadcast integration, validation and status APIs.
+use std::io::Read;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use openstage_core::http_server::{ServerConfig, ServerState};
+use openstage_core::settings::Settings;
+use serde_json::{json, Value};
+
+fn ffmpeg_available() -> bool {
+    Command::new("ffmpeg")
+        .args(["-version"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn tmp_dir(name: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("openstage_publish_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn post(state: &mut ServerState, target: &str, body: Value) -> (u16, Value) {
+    let resp = state.handle_request("POST", target, body.to_string().as_bytes());
+    let v: Value = serde_json::from_str(&resp.text()).unwrap_or(Value::Null);
+    (resp.status, v)
+}
+
+fn get(state: &mut ServerState, target: &str) -> (u16, Value) {
+    let resp = state.handle_request("GET", target, &[]);
+    let v: Value = serde_json::from_str(&resp.text()).unwrap_or(Value::Null);
+    (resp.status, v)
+}
+
+fn make_png(path: &Path, color: &str) {
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!("color=c={color}:s=320x180"))
+        .args(["-frames:v", "1"])
+        .arg(path)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success(), "ffmpeg should generate test PNG");
+}
+
+fn wait_for<F: FnMut() -> bool>(timeout: Duration, mut check: F) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if check() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+#[test]
+fn publish_validation_status_and_unsupported_protocols() {
+    let dir = tmp_dir("validation");
+    let src = dir.join("source.png");
+    std::fs::write(&src, b"not-a-real-png").unwrap();
+    let src_s = src.to_string_lossy().into_owned();
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+
+    // Status endpoint shape before anything publishes.
+    let (st, status) = get(&mut state, "/api/v1/publish");
+    assert_eq!(st, 200, "{status}");
+    assert_eq!(status["activeCount"], 0);
+    assert_eq!(status["activeDestination"], Value::Null);
+    assert_eq!(status["publishers"], json!([]));
+    for proto in ["rtmp", "rtmps", "srt", "rist", "mpegts", "udp", "rtp", "tcp", "hls"] {
+        assert!(status["supportedProtocols"].as_array().unwrap().contains(&json!(proto)));
+    }
+    for proto in ["rtsp", "dash", "webrtc"] {
+        assert!(status["unsupportedLivePublish"].as_array().unwrap().contains(&json!(proto)));
+    }
+    let (st, status) = post(&mut state, "/api/v1/publish", json!({"action": "status"}));
+    assert_eq!(st, 200, "{status}");
+    let (st, _) = post(&mut state, "/api/v1/publish", json!({"action": "explode"}));
+    assert_eq!(st, 400);
+    assert_eq!(state.handle_request("POST", "/api/v1/publish", b"{bad").status, 400);
+    assert_eq!(state.handle_request("POST", "/api/v1/publish", b"[]").status, 400);
+    assert_eq!(state.handle_request("DELETE", "/api/v1/publish", b"{}").status, 405);
+
+    // publish without destination/source
+    let (st, v) = post(&mut state, "/api/v1/actions/output", json!({"action": "publish"}));
+    assert_eq!(st, 400, "{v}");
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "publish", "destination": "rtmp://nope/live", "source": src_s}),
+    );
+    assert_eq!(st, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("unknown destination"));
+
+    // legacy destination add registers rtmp://studio (no source -> no publisher)
+    let (st, _) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "add-destination", "destination": "rtmp://studio/live"}),
+    );
+    assert_eq!(st, 200);
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "publish", "destination": "rtmp://studio/live"}),
+    );
+    assert_eq!(st, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("'source' is required"), "{v}");
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "publish", "destination": "rtmp://studio/live", "source": "C:/definitely/missing.mp4"}),
+    );
+    assert_eq!(st, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("publish source not found"), "{v}");
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "publish", "destination": "rtmp://studio/live", "source": 7}),
+    );
+    assert_eq!(st, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("'source' must be a string"), "{v}");
+
+    // start-broadcast with no source keeps legacy broadcast-state-only behavior.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "start-broadcast", "destination": "rtmp://studio/live"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["publisherStarted"], false);
+    assert_eq!(v["outputs"]["broadcast"], true);
+    assert_eq!(v["publishStatus"]["activeCount"], 0);
+    let (st, v) = post(&mut state, "/api/v1/actions/output", json!({"action": "stop-broadcast"}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["outputs"]["broadcast"], false);
+
+    // Unsupported live publish protocols are rejected when a source is present.
+    let cases = [
+        (json!({"action": "add-destination", "destination": "rtsp://cam/stream"}), "rtsp"),
+        (json!({"action": "add-destination", "target": "whip://studio/app", "protocol": "webrtc"}), "webrtc"),
+        (json!({"action": "add-destination", "destination": "https://cdn.example/live/manifest.mpd"}), "dash"),
+        (json!({"action": "add-destination", "destination": "https://cdn.example/live.m3u8"}), "hls"),
+    ];
+    for (body, proto) in cases {
+        let (st, v) = post(&mut state, "/api/v1/actions/output", body);
+        assert_eq!(st, 200, "{v}");
+        let dest = v["destination"].as_str().unwrap().to_string();
+        let (st, v) = post(
+            &mut state,
+            "/api/v1/actions/output",
+            json!({"action": "publish", "destination": dest, "source": src_s}),
+        );
+        assert_eq!(st, 400, "{proto}: {v}");
+        let err = v["error"].as_str().unwrap();
+        if proto == "hls" {
+            assert!(err.contains("remote HLS URL"), "{proto}: {err}");
+        } else {
+            assert!(err.contains("live publish is not supported for protocol"), "{proto}: {err}");
+            assert!(err.contains(proto), "{proto}: {err}");
+        }
+        // start-broadcast with explicit source also fails validation.
+        let (st, v) = post(
+            &mut state,
+            "/api/v1/actions/output",
+            json!({"action": "start-broadcast", "destination": dest, "source": src_s}),
+        );
+        assert_eq!(st, 400, "{proto}: {v}");
+        // state unchanged
+        let (_, outs) = get(&mut state, "/api/v1/state/outputs");
+        assert_eq!(outs["broadcast"], false);
+    }
+
+    // VP9 (WebRTC) preset cannot be used for a live RTMP publish.
+    let (st, _) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "add-destination", "destination": "rtmp://studio/vp9", "encoding_preset": "webrtc-720p30-2500"}),
+    );
+    assert_eq!(st, 200);
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "publish", "destination": "rtmp://studio/vp9", "source": src_s}),
+    );
+    assert_eq!(st, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("H.264 or HEVC"), "{v}");
+
+    // unpublish when idle is harmless.
+    let (st, v) = post(&mut state, "/api/v1/actions/output", json!({"action": "unpublish"}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["stopped"], false);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn publish_local_hls_via_start_broadcast_stop_and_status() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tmp_dir("hls");
+    let src = dir.join("source.png");
+    make_png(&src, "red");
+    let src_s = src.to_string_lossy().into_owned();
+    let hls_dir = dir.join("hls_out");
+    let hls_dir_s = hls_dir.to_string_lossy().into_owned();
+    let manifest = hls_dir.join("index.m3u8");
+
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "add-destination",
+            "target": hls_dir_s,
+            "protocol": "hls",
+            "encoding_preset": "h264-480p30-1500",
+            "location": src_s
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    let dest = v["destination"].as_str().unwrap().to_string();
+    assert_eq!(dest, hls_dir_s);
+    assert_eq!(v["outputs"]["destinationEntries"][0]["protocol"], "hls");
+
+    // start-broadcast uses destination.location as the media source.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "start-broadcast", "destination": dest}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["publisherStarted"], true, "{v}");
+    assert_eq!(v["outputs"]["broadcast"], true);
+    let pubrec = &v["publish"];
+    assert_eq!(pubrec["status"], "publishing", "{pubrec}");
+    assert_eq!(pubrec["outputFormat"], "hls", "{pubrec}");
+    assert_eq!(pubrec["protocol"], "hls", "{pubrec}");
+    assert_eq!(pubrec["outputTarget"], manifest.to_string_lossy().as_ref(), "{pubrec}");
+    assert!(pubrec["pid"].as_u64().unwrap() > 0, "{pubrec}");
+    let args = pubrec["commandArgs"].as_array().unwrap();
+    assert!(args.iter().any(|a| a == "hls"));
+    assert!(args.iter().any(|a| a == "libx264"));
+    assert!(args.iter().any(|a| a.as_str().unwrap().contains("segment_%03d.ts")));
+    assert_eq!(v["publishStatus"]["activeCount"], 1);
+    assert_eq!(v["publishStatus"]["activeDestination"], dest);
+
+    // GET status reports the live publisher and pid.
+    let (st, status) = get(&mut state, "/api/v1/publish");
+    assert_eq!(st, 200, "{status}");
+    assert_eq!(status["activeCount"], 1);
+    assert_eq!(status["activeDestination"], dest);
+    let pubs = status["publishers"].as_array().unwrap();
+    assert_eq!(pubs.len(), 1);
+    assert_eq!(pubs[0]["status"], "publishing");
+    assert_eq!(pubs[0]["pid"], pubrec["pid"]);
+    assert_eq!(pubs[0]["destination"], dest);
+
+    // The manifest and at least one non-empty MPEG-TS segment appear on disk.
+    let ready = wait_for(Duration::from_secs(12), || {
+        manifest.is_file()
+            && std::fs::read_to_string(&manifest)
+                .map(|t| t.contains("#EXTM3U") && t.contains(".ts"))
+                .unwrap_or(false)
+    });
+    let manifest_text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    assert!(ready, "HLS manifest should be written: {:?}", manifest_text);
+    let has_segment = std::fs::read_dir(&hls_dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok).any(|e| {
+                e.path().extension().and_then(|x| x.to_str()) == Some("ts")
+                    && e.metadata().map(|m| m.len() > 100).unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+    assert!(has_segment, "expected a non-empty .ts segment in {}", hls_dir.display());
+
+    // Stop broadcast -> graceful stop, status updated, broadcast cleared.
+    let (st, v) = post(&mut state, "/api/v1/actions/output", json!({"action": "stop-broadcast"}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["outputs"]["broadcast"], false);
+    assert_eq!(v["publish"]["status"], "stopped", "{v}");
+    assert!(v["publish"]["stoppedMs"].is_number(), "{v}");
+    assert_eq!(v["publishStatus"]["activeCount"], 0);
+    assert_eq!(v["publishStatus"]["activeDestination"], Value::Null);
+    let (st, status) = get(&mut state, "/api/v1/publish");
+    assert_eq!(st, 200);
+    assert_eq!(status["activeCount"], 0);
+    let rec = &status["publishers"][0];
+    assert_eq!(rec["status"], "stopped");
+    assert!(status["history"].as_array().unwrap().iter().any(|h| h["status"] == "stopped"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn publish_program_out_fallback_via_program_config_and_explicit_stop() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tmp_dir("program_out");
+    let media = dir.join("program_out.mp4");
+    // Program out file used as the publisher source when no source/location is given.
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=25:d=1.0"])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(&media)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success());
+    let media_s = media.to_string_lossy().into_owned();
+    let hls_dir = dir.join("out");
+    let hls_dir_s = hls_dir.to_string_lossy().into_owned();
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, _) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "configure-program", "out": media_s}),
+    );
+    assert_eq!(st, 200);
+    let (st, _) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "add-destination", "target": hls_dir_s, "protocol": "hls", "encoding_preset": "h264-480p30-1500"}),
+    );
+    assert_eq!(st, 200);
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "start-broadcast", "destination": hls_dir_s}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["publisherStarted"], true, "{v}");
+    assert_eq!(v["publish"]["source"], media_s);
+    // stop via unpublish (dedicated action)
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "unpublish", "destination": hls_dir_s}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["stopped"], true, "{v}");
+    assert_eq!(v["outputs"]["broadcast"], false);
+    assert_eq!(v["publish"]["status"], "stopped");
+    assert_eq!(v["publishStatus"]["activeCount"], 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn publish_mock_tcp_receives_real_mpegts_and_dedicated_publish_action() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tmp_dir("tcp");
+    let src = dir.join("source.png");
+    make_png(&src, "green");
+    let src_s = src.to_string_lossy().into_owned();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop_accept = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop_accept);
+    let handle = std::thread::spawn(move || {
+        let mut received: Vec<u8> = Vec::new();
+        let accept_deadline = Instant::now() + Duration::from_secs(8);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break Some(s),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if stop_flag.load(Ordering::SeqCst) || Instant::now() >= accept_deadline {
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break None,
+            }
+        };
+        let Some(mut stream) = stream.take() else {
+            return received;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+        loop {
+            let mut buf = [0u8; 8192];
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if received.len() < 512 * 1024 {
+                        received.extend_from_slice(&buf[..n]);
+                    }
+                    if stop_flag.load(Ordering::SeqCst) && received.len() > 1000 {
+                        break;
+                    }
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        received
+    });
+
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let target = format!("tcp://127.0.0.1:{port}");
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "add-destination",
+            "target": target,
+            "protocol": "tcp",
+            "encoding_preset": "h264-480p30-1500"
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    let dest = v["destination"].as_str().unwrap().to_string();
+    assert_eq!(dest, target);
+    assert_eq!(v["outputs"]["destinationEntries"][0]["protocol"], "tcp");
+
+    // Dedicated publish action with explicit media source.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "publish", "destination": dest, "source": src_s}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["action"], "publish");
+    assert_eq!(v["publish"]["status"], "publishing", "{v}");
+    assert_eq!(v["publish"]["outputFormat"], "mpegts");
+    assert_eq!(v["publish"]["protocol"], "tcp");
+    assert!(v["publish"]["pid"].as_u64().unwrap() > 0);
+    let args = v["publish"]["commandArgs"].as_array().unwrap();
+    assert!(args.windows(2).any(|w| w[0] == "-f" && w[1] == "mpegts"));
+    assert_eq!(v["outputs"]["broadcast"], true);
+    assert_eq!(v["outputs"]["activeDestination"], dest);
+    assert_eq!(v["publishStatus"]["activeCount"], 1);
+
+    // Wait until the publisher has had time to connect and push packets.
+    std::thread::sleep(Duration::from_millis(1000));
+
+    // Stop via unpublish all.
+    let (st, v) = post(&mut state, "/api/v1/actions/output", json!({"action": "unpublish"}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["stopped"], true, "{v}");
+    assert_eq!(v["outputs"]["broadcast"], false);
+    assert_eq!(v["publishStatus"]["activeCount"], 0);
+    stop_accept.store(true, Ordering::SeqCst);
+    let received = handle.join().unwrap();
+    assert!(received.len() > 376, "mock TCP receiver should get MPEG-TS bytes, got {}", received.len());
+    assert_eq!(received[0], 0x47, "MPEG-TS sync byte expected at start");
+    assert!(received.iter().take(188 * 3).any(|b| *b == 0x47));
+
+    // Final status shows the stopped record with exit code / stoppedMs.
+    let (st, status) = get(&mut state, "/api/v1/publish");
+    assert_eq!(st, 200);
+    assert_eq!(status["activeCount"], 0);
+    let rec = status["publishers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["destination"] == dest)
+        .expect("publish record");
+    assert_eq!(rec["status"], "stopped");
+    assert!(rec["stoppedMs"].is_number());
+    let _ = std::fs::remove_dir_all(&dir);
+}
