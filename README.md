@@ -21,9 +21,12 @@ application.
   `/api/v1/state/*`, `/api/v1/stats.json`; schema in `docs/http-api.md`; WC-Q-02/WC-Q-09)
 - [x] embedded **Web GUI** (`ui/index.html`, `ui/style.css`, `ui/app.js` compiled in with
   `include_str!` via `src/ui.rs`) served at `http://127.0.0.1:<port>/` — OpenStage-owned dark
-  console: document open + layer list, AutoLive, 5-step transition speed, 5-layer
-  program/preview grid with animated transitions, outputs (destinations, broadcast, record
-  timer, ISO, snapshots), latency governor card and raw JSON viewer; no external requests
+  console aligned with the original main-window structure: 11-menu bar (File … Debug), Live/
+  Preview workspace with Stream/Record/ISO chips, Preview & Program monitors, Highlight border
+  toggle, transport/audio-strip placeholders, 3 transition slots + 5-step speed selector +
+  AutoLive + Go, 6-tab Inspector (Shot populated; Video/Audio/Chroma/Motion/Misc `n/a`),
+  Shot Bin / Layers with the 5 master layers + playlist tabs, 32 px status bar, two-pane
+  Output Settings dialog, Preferences and About dialogs, raw JSON viewer; no external requests
 - [x] POST control actions (`/api/v1/actions/{open,switch,auto-live,transition-speed,output}`;
   `src/actions.rs`, mutex-protected shared state; documented in `docs/http-api.md`)
 - [x] document model + layer switching state machine (preview/live, AutoLive, Go, transition

@@ -161,19 +161,62 @@ changes only through the action endpoints.
 | `GET /ui/app.js` | `text/javascript; charset=utf-8` | `ui/app.js` |
 | `GET /ui/style.css` | `text/css; charset=utf-8` | `ui/style.css` |
 
-Layout of the GUI:
+The layout follows the original main-window structure (11-menu bar · Live/Preview workspace with
+a 6-tab Inspector · Shot Bin / Layers · status bar · two-pane Output Settings dialog) while using
+only OpenStage-owned visuals, CSS, icons and copy — no vendor assets, fonts, stylesheets or
+localization files are embedded. Structural names below are compatibility identifiers.
 
-- **Header** — OpenStage logo/name, version chip, current document title, connection status.
-- **Left "Document" card** — `.wcst` path input + Load (`open`), AutoLive switch (`auto-live`),
-  five-step transition-speed selector (`transition-speed`), layer list with live/preview shot
-  names and a Go button per layer (`switch` using the layer's current preview shot).
-- **Centre program/preview grid** — one card per layer with Live (program) and Upcoming
-  (preview) tiles, shot buttons per layer; pressing a shot or Go starts a progress-bar
-  animation lasting the duration reported for the current speed token.
-- **Right "Outputs" card** — destinations, Go live / Stop broadcast, record toggle with a live
-  timer computed from `activeRecording.startedMs` on the server clock, ISO toggle, snapshots.
-- **Right "Latency governor" card** — `targetLatencyMs`, `audioDelayMs`, `videoLeadsAudioMs`
-  (drift) and `maxStepMs` from `/api/v1/state/latency`.
+- **Top menu bar (11 menus)** — `File`, `Edit`, `Switch`, `Media`, `Output`, `Layout`,
+  `Replay+ISO`, `Social`, `Window`, `Help`, `Debug`. Wired items call existing flows:
+  - `File > Open…` focuses the `.wcst` path input; `File > Preferences` and
+    `Help > Keyboard Shortcuts` open the Preferences dialog.
+  - `Output > Output Settings…` opens the two-pane dialog; `Network Broadcast`, `Record To Disk`,
+    `Create Snapshot` and `Replay+ISO > Start All` (ISO toggle) call `output` actions.
+  - `Switch > Go`, `AutoLive` and `Transition Speed` (five speeds) call `switch` / `auto-live` /
+    `transition-speed`; `Edit > Move to Layer`, `Layout > Go to layer` select the active layer;
+    `Layout` display modes and `Full Screen` are wired client-side.
+  - `Help > About OpenStage` and `Window > Welcome to OpenStage` open the About dialog.
+  - Items that need unbuilt features are disabled and tagged `planned`; `Debug` is present as a
+    menu with all tools disabled ("not included in this build").
+- **Upper band** — left/centre **Live/Preview workspace**, right **Inspector**:
+  - *Status row*: `Stream` / `Record` / `ISO` state chips fed by `/api/v1/state/outputs`
+    (Record shows the live clock; clicking a chip opens Output Settings), display-state tabs
+    (`Live + Preview`, `Preview Only`, `Live Only`) and the **Highlight border** toggle (green
+    border for Preview, red for Program; persisted in `localStorage`).
+  - *Monitors*: **Preview** and **Program** side by side as dark stage placeholders. Preview
+    shows the selected layer's selected/queued shot; Program lists the live shots from
+    `stats.live` (click a line to select that layer).
+  - *Strips*: static **Preview** and **Master** audio level meters; a disabled **Preview media
+    transport** placeholder (previous / play / pause / next, timecode, scrub track).
+  - *Transition bar*: three transition selector slots (Transition 1–3, placeholders that can be
+    selected), the 5-step transition speed selector, the animated progress bar, the AutoLive
+    switch and the prominent **Go** button (`switch` for the selected layer/shot).
+  - *Inspector (6 tabs)*: `Shot`, `Video`, `Audio`, `Chroma`, `Motion`, `Misc`. The Shot tab is
+    populated from the loaded document (`stats.shots`: name, kind, layer, 1-based shot ID and
+    live/preview/selected state). The other five tabs show `—` / `n/a` placeholders and the note
+    "not available in this build".
+- **Lower band — Shot Bin / Layers** — tabs `Main Shot List`, `Playlist 1`, `Playlist 2`
+  (playlist tabs show a placeholder playlist editor). The main tab lists the five master layers
+  (`Title`, `Foreground`, `Normal`, `Background`, `Audio`) with their live/preview shot names,
+  per-layer shot chips and a Go button per layer. Clicking a chip selects the shot for the
+  Inspector and Preview; Go (main or per-layer) sends `switch`; with AutoLive on, clicking a chip
+  goes live immediately. Switching animates the transition bar and that layer's row for the
+  duration reported by `stats.transitionSpeeds`.
+- **Status bar (32 px, sticky bottom)** — document title, AutoLive, current transition speed,
+  compact latency summary (`target` / `drift`), connection status and version.
+- **Output Settings dialog (two-pane)** — opened from the top-bar **Output Settings** button,
+  `Output > Output Settings…`, or the status chips. Left pane: destination list from
+  `outputs.destinations` with the active destination highlighted and an `Add…` button that
+  focuses the add field. Right pane: detail editor for the selected destination (name,
+  destination, state, `Start broadcast` / `Stop broadcast`), the add-destination form
+  (`add-destination`), Record toggle + timer (`toggle-record`), ISO toggle (`iso-toggle`),
+  Snapshot (`snapshot`) and a Stop broadcast button.
+- **Preferences dialog** — 10-page navigation (`General`, `Canvas`, `Shot Display`, `Licenses`,
+  `Update`, `Shortcuts`, `Controllers`, `Advanced`, `Debug`, `Private`). General is read-only and
+  shows the document, AutoLive, transition speed and the latency governor values
+  (`targetLatencyMs`, `audioDelayMs`, `videoLeadsAudioMs`, `maxStepMs`); the other pages say
+  "not available in this build".
+- **About dialog** — version, server address, session, document summary and feed state.
 - **Footer** — collapsible raw JSON viewer of `stats`, `latency`, `streaming`, `speedtest` and
   `outputs`.
 

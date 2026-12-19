@@ -147,6 +147,160 @@ fn serves_html_js_css_with_own_branding_and_no_external_resources() {
 }
 
 #[test]
+fn web_gui_follows_main_window_structure() {
+    let (mut server, port) = start_server();
+    let (status, _, body) = get(port, "/");
+    assert_eq!(status, 200);
+    let html = text(&body);
+    let (status, _, body) = get(port, "/ui/app.js");
+    assert_eq!(status, 200);
+    let js = text(&body);
+    let (status, _, body) = get(port, "/ui/style.css");
+    assert_eq!(status, 200);
+    let css = text(&body);
+
+    // --- 1) Top menu bar: 11 top-level menus with wired + planned items ---
+    let menus = [
+        ("file", "File"),
+        ("edit", "Edit"),
+        ("switch", "Switch"),
+        ("media", "Media"),
+        ("output", "Output"),
+        ("layout", "Layout"),
+        ("replay-iso", "Replay+ISO"),
+        ("social", "Social"),
+        ("window", "Window"),
+        ("help", "Help"),
+        ("debug", "Debug"),
+    ];
+    for (key, label) in menus {
+        assert!(html.contains(&format!("data-menu=\"{key}\"")), "missing top-level menu {label}");
+        assert!(html.contains(&format!(">{label}</button>")), "missing top-level menu button {label}");
+    }
+    assert_eq!(html.matches("class=\"menu-btn\"").count(), 11, "exactly 11 top-level menu buttons");
+    for cmd in [
+        "focus-open", "preferences", "about", "output-settings", "go", "auto-live-toggle",
+        "toggle-record", "snapshot", "iso-toggle", "broadcast-smart", "speed:slowest",
+        "speed:fast", "speed:fastest", "layout:both", "layout:preview", "layout:live",
+        "select-layer:0", "select-layer:4", "fullscreen",
+    ] {
+        assert!(html.contains(&format!("data-cmd=\"{cmd}\"")), "missing wired menu command {cmd}");
+    }
+    assert!(html.contains("class=\"menu-tag\">planned</span>"), "disabled items should be marked planned");
+    assert!(js.contains("function runCommand"), "menu command dispatcher missing");
+
+    // --- 2) Upper band: status row + Preview/Program monitors + transport + audio strips + transitions + Go + AutoLive ---
+    assert!(html.contains("class=\"card live-preview-workspace\""));
+    for needle in [
+        "id=\"status-row\"", "id=\"chip-stream\"", "id=\"chip-record\"", "id=\"chip-iso\"",
+        "id=\"monitor-stage\"", "id=\"monitor-preview\"", "id=\"monitor-program\"",
+        "id=\"preview-shot-name\"", "id=\"program-live-list\"", "id=\"highlight-border\"",
+        "class=\"transport\"", "aria-label=\"Previous\"", "aria-label=\"Play\"",
+        "aria-label=\"Pause\"", "aria-label=\"Next\"", "transport-time",
+        "class=\"transition-slot is-active\"", "data-slot=\"2\"", "data-slot=\"3\"",
+        "id=\"speed-selector\"", "id=\"transition-fill\"", "id=\"go-btn\"",
+        "id=\"auto-live\"", "id=\"go-sub\"", "layout-tab", "data-layout=\"both\"",
+        "data-layout=\"preview\"", "data-layout=\"live\"",
+    ] {
+        assert!(html.contains(needle), "HTML missing workspace element {needle}");
+    }
+    assert_eq!(html.matches("class=\"audio-strip\"").count(), 2, "preview + master audio strips");
+    assert!(html.contains("data-meter=\"preview\""));
+    assert!(html.contains("data-meter=\"master\""));
+    assert_eq!(
+        html.matches("class=\"transition-slot is-active\"").count() + html.matches("class=\"transition-slot\"").count(),
+        3,
+        "three transition placeholder slots"
+    );
+    assert!(js.contains("function startTransition") && js.contains("requestAnimationFrame"));
+    assert!(js.contains("function renderPreviewMonitor"));
+    assert!(js.contains("function renderProgramMonitor"));
+    assert!(js.contains("function renderMeters"));
+
+    // --- Inspector: 6 tabs (Shot, Video, Audio, Chroma, Motion, Misc) ---
+    assert!(html.contains("class=\"card inspector\""));
+    let inspector_tabs = ["shot", "video", "audio", "chroma", "motion", "misc"];
+    for tab in inspector_tabs {
+        assert!(html.contains(&format!("data-inspector-tab=\"{tab}\"")), "missing inspector tab {tab}");
+        assert!(html.contains(&format!("data-inspector-panel=\"{tab}\"")), "missing inspector panel {tab}");
+    }
+    assert_eq!(html.matches("data-inspector-tab=\"").count(), 6, "exactly six inspector tabs");
+    assert_eq!(html.matches("data-inspector-panel=\"").count(), 6, "exactly six inspector panels");
+    for label in [">Shot</button>", ">Video</button>", ">Audio</button>", ">Chroma</button>", ">Motion</button>", ">Misc</button>"] {
+        assert!(html.contains(label), "missing inspector tab label {label}");
+    }
+    assert!(html.matches("not available in this build").count() >= 6, "placeholders must say not available in this build");
+    assert!(html.matches("class=\"na-tag\"").count() >= 5, "n/a placeholder tags expected in non-Shot tabs");
+    assert!(html.contains("Shot Layers"), "Shot inspector heading expected");
+    assert!(html.contains("id=\"insp-shot-name\"") && html.contains("id=\"insp-shot-layer\"") && html.contains("id=\"insp-shot-id\""));
+
+    // --- Lower band: Shot bin / Layers with the 5 master layers + playlist tabs ---
+    assert!(html.contains("class=\"card shot-bin\""));
+    for layer in ["Title", "Foreground", "Normal", "Background", "Audio"] {
+        assert!(html.contains(&format!(">{layer}</button>")), "layer {layer} missing from menus");
+        assert!(html.contains(layer), "layer {layer} missing from HTML");
+    }
+    assert!(js.contains("['Title', 'Foreground', 'Normal', 'Background', 'Audio']"), "JS fallback layer list missing");
+    for needle in [
+        "id=\"shot-bin-tabs\"", "id=\"layer-list\"", "Main Shot List", "Playlist 1", "Playlist 2",
+        "id=\"playlist-editor\"", "id=\"playlist-name\"", "Total Shots", "Duration",
+        "The playlist editor is not available in this build",
+    ] {
+        assert!(html.contains(needle), "shot bin missing {needle}");
+    }
+    assert!(js.contains("function renderLayerList") && js.contains("function renderShotBin"));
+    assert!(js.contains("data-action=\"select-shot\"") || js.contains("data-action=\\\"select-shot\\\"") || js.contains("class=\"shot-chip"));
+
+    // --- Status bar ---
+    for needle in [
+        "class=\"statusbar\"", "id=\"status-doc\"", "id=\"status-autolive\"", "id=\"status-speed\"",
+        "id=\"status-latency\"", "id=\"status-conn\"", "id=\"statusbar\"",
+    ] {
+        assert!(html.contains(needle), "status bar missing {needle}");
+    }
+    assert!(js.contains("function renderStatusBar"));
+
+    // --- 3) Output Settings dialog (two-pane) + top-bar/menu trigger ---
+    for needle in [
+        "id=\"output-settings-dialog\"", ">Output Settings<", "class=\"output-panes\"",
+        "class=\"output-left\"", "class=\"output-right\"", "id=\"dest-list\"", "id=\"dest-detail\"",
+        "id=\"dest-form\"", "id=\"dest-input\"", "id=\"dest-add-btn\"", "id=\"broadcast-stop\"",
+        "id=\"record-toggle\"", "id=\"record-timer\"", "id=\"record-toggle-label\"",
+        "id=\"iso-toggle\"", "id=\"snapshot-btn\"", "id=\"snapshot-detail\"", "id=\"broadcast-chip\"",
+        "id=\"open-output-settings\"",
+    ] {
+        assert!(html.contains(needle), "Output Settings dialog missing {needle}");
+    }
+    assert!(js.contains("function renderOutputs") && js.contains("function openDialog") && js.contains("showModal"));
+    assert!(js.contains("data-action=\"select-destination\"") || js.contains("select-destination"));
+    assert!(js.contains("start-broadcast") && js.contains("stop-broadcast"));
+    assert!(js.contains("toggle-record") && js.contains("iso-toggle") && js.contains("snapshot"));
+
+    // --- Dialog family: Preferences (10 page names) + About ---
+    assert!(html.contains("id=\"preferences-dialog\""));
+    for page in ["General", "Canvas", "Shot Display", "Licenses", "Update", "Shortcuts", "Controllers", "Advanced", "Debug", "Private"] {
+        assert!(html.contains(&format!(">{page}</button>")), "preferences page {page} missing");
+    }
+    assert_eq!(html.matches("data-prefs-page=\"").count(), 10, "ten preference page buttons");
+    assert!(html.contains("id=\"about-dialog\"") && html.contains("About OpenStage") && html.contains("id=\"about-version\""));
+
+    // --- JS hooks + CSS hooks ---
+    assert!(js.contains("/api/v1/actions/") && js.contains("setInterval(poll, POLL_MS)"));
+    assert!(js.contains("function renderInspector") && js.contains("function renderTransition"));
+    for needle in [".menubar", ".monitor-stage", ".inspector-tabs", ".layer-row", ".statusbar", ".output-panes", ".dialog"] {
+        assert!(css.contains(needle), "CSS missing {needle}");
+    }
+    assert!(css.contains("[data-highlight=\"on\"]"), "highlight border styles expected");
+    assert!(css.contains("prefers-reduced-motion"));
+
+    // Wired menu commands use the existing action endpoints.
+    for action in ["open", "switch", "auto-live", "transition-speed", "output"] {
+        assert!(js.contains(&format!("'{}'", action)) || js.contains(&format!("\"{}\"", action)), "action {action} not referenced in JS");
+    }
+    server.stop();
+}
+
+#[test]
 fn action_open_loads_document_and_stats_expose_layers_shots_and_speeds() {
     let (mut server, port) = start_server();
     let path = temp_path("show");
