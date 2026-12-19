@@ -1,17 +1,17 @@
 # OpenStage
 
-Rust clean-room reimplementation of a Telestream Wirecast-class live production and streaming
+Rust clean-room reimplementation of a reference-class live production and streaming
 application.
 
-- Specs: `../cleanroom-spec/10-wirecast-16.5.6-spec.md`, `11-wirecast-options-workflows-deepdive.md`,
-  `12-wirecast-mechanisms-uiux.md` (includes REA/Ghidra-verified IPC, HTTP state handlers,
+- Specs: `local design notes`, `local design notes`,
+  `local design notes` (includes REA/Ghidra-verified IPC, HTTP state handlers,
   command registry, SRT-out controller, latency logger findings)
-- Decisions: `../cleanroom-spec/96-unknowns-register.md`
+- Decisions: `local design notes`
 
 ## Compatibility surfaces (kept where they are integration points)
 - `.wcst` v4 XML document (observed subset, unknown-element round-trip)
 - OLE Automation **shape** (`Application` object model per spec 10 §5) via a COM-visible shim
-- CLI `-uri_scheme`, URL schemes `openstage://` / `wirecast://` (scripting command dispatch)
+- CLI `-uri_scheme`, URL schemes `openstage://` / `compat-scheme://` (scripting command dispatch)
 - preset XML v7 vocabulary, plugin descriptor XML grammar, command names (`cmd_switch_go`, …)
 - full 679-token `cmd_*` command inventory preloaded into the command registry
   (`src/commands_list.rs`, `GET /api/v1/commands`, `POST /api/v1/actions/command`)
@@ -30,7 +30,7 @@ application.
   WC-Q-02/WC-Q-09)
 - [x] embedded **Web GUI** (`ui/index.html`, `ui/style.css`, `ui/app.js` compiled in with
   `include_str!` via `src/ui.rs`) served at `http://127.0.0.1:<port>/` — OpenStage-owned dark
-  console: 11-menu bar with every item wired (File/Edit/Switch/Media/Output/Layout/Replay+ISO/
+  console: 11-menu bar with every item wired (File/Edit/Transition/Media/Output/Layout/Replay+ISO/
   Social/Window/Help/Debug), Live/Preview workspace with Stream/Record/ISO chips, Preview and
   Program monitors that render real local media via `/api/v1/media` (or a generated SVG slate),
   transport controls, WebAudio analyser Preview/Master meters, 2 persisted transition slots,

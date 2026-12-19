@@ -88,7 +88,7 @@ impl OutputState {
         self.active_stream_destination = None;
     }
 
-    /// Switch the active broadcast destination. Rejects unknown destinations and
+    /// the original product the active broadcast destination. Rejects unknown destinations and
     /// requires an active broadcast; the previously active destination is replaced.
     pub fn switch_destination(&mut self, dest: &str) -> Result<(), String> {
         if !self.destinations.iter().any(|d| d == dest) {

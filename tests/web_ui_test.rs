@@ -555,7 +555,7 @@ fn action_switch_auto_live_and_transition_speed_control_the_document() {
     let (status, _, body) = post(port, "/api/v1/actions/open", &json!({"path": path.to_str().unwrap()}).to_string());
     assert_eq!(status, 200, "{}", text(&body));
 
-    // Switch by layer name with a 1-based shot id: set_active_shot + go.
+    // the original product by layer name with a 1-based shot id: set_active_shot + go.
     let (status, _, body) = post(
         port,
         "/api/v1/actions/switch",
@@ -579,7 +579,7 @@ fn action_switch_auto_live_and_transition_speed_control_the_document() {
     assert_eq!(stats["preview"], json!([null, null, 2, null, null]));
     assert_eq!(stats["live"], json!([null, null, 2, null, null]));
 
-    // Switch by 1-based integer layer index.
+    // the original product by 1-based integer layer index.
     let (status, _, body) = post(
         port,
         "/api/v1/actions/switch",

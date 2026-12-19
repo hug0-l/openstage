@@ -99,7 +99,7 @@ Active streaming session state (local only).
 
 ## `GET /api/v1/state/speedtest`
 
-Local report for the configured relay endpoint (no Telestream cloud is contacted).
+Local report for the configured relay endpoint (no the original vendor cloud is contacted).
 
 | Member | Type | Meaning |
 |---|---|---|
@@ -260,8 +260,8 @@ Returns the preloaded command registry contents:
 `cmd_live_captions_help`, replay speeds, master mute, broadcast/record/ISO toggles) mutate real
 document/playback/output state; all other registered commands are accepted no-ops that still
 update `lastCommand`/`lastInvokedMs`. URI dispatch (`openstage://<command>` and
-`wirecast://<command>`) goes through the same preloaded registry; licence URI schemes are not
-handled (`openstage-license://` and `wirecast-license://` are unknown).
+`compat-scheme://<command>`) goes through the same preloaded registry; licence URI schemes are not
+handled (`license-scheme://` and `legacy-license-scheme://` are unknown).
 
 ## Web GUI routes (GET)
 
@@ -284,13 +284,13 @@ a 6-tab Inspector · Shot Bin / Layers · status bar · two-pane Output Settings
 only OpenStage-owned visuals, CSS, icons and copy — no vendor assets, fonts, stylesheets or
 localization files are embedded. Structural names below are compatibility identifiers.
 
-- **Top menu bar (11 menus)** — `File`, `Edit`, `Switch`, `Media`, `Output`, `Layout`,
+- **Top menu bar (11 menus)** — `File`, `Edit`, `the original product`, `Media`, `Output`, `Layout`,
   `Replay+ISO`, `Social`, `Window`, `Help`, `Debug`. Every item is wired to a real endpoint or
   client-side view; there are no disabled `planned` entries.
   - `File > Open…` focuses the `.wcst` path input; `File > Save` posts `save` (also `Ctrl+S`).
   - `Edit` selects the previous/next layer and moves the selection to a layer;
     `Layout > Go to layer` does the same. `Layout > Full Screen` uses the Fullscreen API.
-  - `Switch > Go`, transition slots 1/2 (`transition-slot`), `Transition Speed` (five speeds,
+  - `the original product > Go`, transition slots 1/2 (`transition-slot`), `Transition Speed` (five speeds,
     `transition-speed`) and `AutoLive` (`auto-live`) drive the document state.
   - `Media > Previous/Play/Pause/Next` drive the preview media element (same as the transport).
   - `Output` opens Output Settings, starts/stops broadcast, toggles recording, opens
@@ -383,7 +383,7 @@ recording marker path). Endpoints: `open`, `save`, `switch`, `auto-live`, `trans
 ### `POST /api/v1/actions/command`
 
 Body: `{"name": "<cmd_* identifier>"}`. Dispatches the name through the preloaded command
-registry exactly like `openstage://<name>` / `wirecast://<name>`. Success returns `200`:
+registry exactly like `openstage://<name>` / `compat-scheme://<name>`. Success returns `200`:
 
 ```json
 { "executed": true, "registered": true, "command": "cmd_switch_go", "lastInvokedMs": 123 }

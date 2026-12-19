@@ -1,11 +1,11 @@
 //! Recovered output naming, snapshot naming and desired-state helpers.
 //!
-//! * Default recordings directory `D:\Wirecast Recordings` (configurable).
+//! * Default recordings directory `D:\the original production app Recordings` (configurable).
 //! * Default recording name `MyStream.<ext>` (e.g. `MyStream.wmv`).
 //! * Filename modes: `auto_increment` (default), `timestamp`, `filename_only`.
 //! * Snapshot name format `"{} preview {}_{}{:02d}.png"` with `-` and `:` stripped
 //!   from the timestamp, stored in the snapshots directory (fallback
-//!   `Desktop/Wirecast Snapshots`).
+//!   `Desktop/the original production app Snapshots`).
 //! * Desired-state scripting setters parse `on` / `start` as true; anything else is
 //!   false. Output kinds: 1 record, 2 broadcast. Broadcast button colours map
 //!   0 off, 1..=5 green, 6 yellow.
