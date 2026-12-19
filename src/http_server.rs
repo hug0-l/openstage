@@ -78,6 +78,8 @@ pub struct ServerState {
     pub app: App,
     pub governor: LatencyGovernor,
     pub config: ServerConfig,
+    /// Source/task worker lifecycle state (`GET /api/v1/state/tasks`, `POST /api/v1/actions/task`).
+    pub tasks: crate::tasks::TaskManager,
     started: Instant,
     /// `settings.auto_live_on_by_default`, applied when `open` loads a document.
     auto_live_on_open: bool,
@@ -89,6 +91,7 @@ impl ServerState {
             app: default_app(),
             governor: LatencyGovernor::new(settings.fixed_latency_ms),
             config,
+            tasks: crate::tasks::TaskManager::new(5_000),
             started: Instant::now(),
             auto_live_on_open: settings.auto_live_on_by_default,
         }
@@ -97,6 +100,13 @@ impl ServerState {
     /// Combine the HTTP method/path with the state and delegate to [`http::route`].
     /// Read-only view of the JSON state routes (kept for callers that hold `&ServerState`).
     pub fn handle(&self, method: &str, path: &str) -> (u16, Value) {
+        let clean = path.split('?').next().unwrap_or(path);
+        if clean == "/api/v1/state/tasks" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (200, self.tasks.to_json());
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
         let ns = self.started.elapsed().as_nanos();
         let qpc = ns.min(u64::MAX as u128) as u64;
         http::route(
@@ -132,11 +142,79 @@ impl ServerState {
 
     /// Full request dispatch used by the TCP server: embedded GUI assets on
     /// GET, state JSON routes, and POST action endpoints.
+    /// `POST /api/v1/actions/task` — mutate the task worker model (own schema).
+    fn handle_task_action(&mut self, body: &[u8]) -> (u16, Value) {
+        let v: Value = match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(e) => return (400, json!({ "error": format!("invalid JSON: {e}") })),
+        };
+        let action = v.get("action").and_then(Value::as_str).unwrap_or("");
+        let name = v.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        let now = self.now_ms();
+        let res: Result<Value, String> = match action {
+            "list" => Ok(self.tasks.to_json()),
+            "add" => {
+                if name.is_empty() {
+                    Err("name is required".into())
+                } else {
+                    let max = v.get("max_restarts").and_then(Value::as_u64).unwrap_or(2) as u32;
+                    let queue = v
+                        .get("queue")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("::{name}_queue"));
+                    if self.tasks.add_task(crate::tasks::TaskSpec { name: name.clone(), queue, max_restarts: max }) {
+                        Ok(json!({ "worker": self.tasks.worker(&name).map(|w| w.to_json()) }))
+                    } else {
+                        Err("duplicate or invalid task".into())
+                    }
+                }
+            }
+            "start" | "stop" | "heartbeat" | "crash" => {
+                if name.is_empty() {
+                    Err("name is required".into())
+                } else {
+                    let r = match action {
+                        "start" => {
+                            let pid = v.get("pid").and_then(Value::as_u64).unwrap_or(1) as u32;
+                            self.tasks.start(&name, pid, now)
+                        }
+                        "stop" => self.tasks.stop(&name),
+                        "heartbeat" => self.tasks.heartbeat(&name, now),
+                        _ => self.tasks.on_crash(&name, now).map(|_| ()),
+                    };
+                    match r {
+                        Ok(()) => Ok(json!({
+                            "worker": self.tasks.worker(&name).map(|w| w.to_json()),
+                        })),
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+            "check-timeouts" => Ok(json!({
+                "affected": self.tasks.check_timeouts(now),
+                "tasks": self.tasks.to_json(),
+            })),
+            _ => Err(format!("unknown task action '{action}'")),
+        };
+        match res {
+            Ok(v) => (200, v),
+            Err(e) => (400, json!({ "error": e })),
+        }
+    }
+
     pub fn handle_request(&mut self, method: &str, target: &str, body: &[u8]) -> ServerResponse {
         let clean = target.split('?').next().unwrap_or(target);
         let method = method.to_ascii_uppercase();
         match method.as_str() {
             "GET" => {
+                if clean == "/api/v1/actions/task" {
+                    return ServerResponse::json(
+                        405,
+                        &json!({ "error": "method not allowed" }),
+                        Some("POST"),
+                    );
+                }
                 if actions::is_action_path(clean) {
                     return ServerResponse::json(
                         405,
@@ -151,6 +229,10 @@ impl ServerState {
                 ServerResponse::json(status, &value, None)
             }
             "POST" => {
+                if clean == "/api/v1/actions/task" {
+                    let (status, value) = self.handle_task_action(body);
+                    return ServerResponse::json(status, &value, None);
+                }
                 if actions::is_action_path(clean) {
                     let (status, value) = self.handle_post(target, body);
                     return ServerResponse::json(status, &value, None);
