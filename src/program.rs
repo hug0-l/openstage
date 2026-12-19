@@ -138,6 +138,64 @@ fn is_still_image(path: &str) -> bool {
     [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"].iter().any(|e| lower.ends_with(e))
 }
 
+/// Encoder/resource options for [`render_composite_with_options`].
+#[derive(Debug, Clone)]
+pub struct ProgramRenderOptions {
+    pub codec: Option<String>,
+    pub prefer: String,
+    pub force_gpu: bool,
+    pub threads: Option<u32>,
+    pub filter_threads: Option<u32>,
+    pub bitrate: Option<String>,
+    pub low_priority: bool,
+}
+
+impl Default for ProgramRenderOptions {
+    fn default() -> Self {
+        let d = crate::hwaccel::EncodeOptions::default();
+        Self {
+            codec: None,
+            prefer: "auto".into(),
+            force_gpu: false,
+            threads: None,
+            filter_threads: None,
+            bitrate: None,
+            low_priority: d.low_priority,
+        }
+    }
+}
+
+/// Parse per-request encoder/resource options from a JSON object.
+pub fn render_options_from_json(o: &serde_json::Map<String, Value>) -> ProgramRenderOptions {
+    ProgramRenderOptions {
+        codec: o.get("codec").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()),
+        prefer: o.get("prefer").and_then(Value::as_str).unwrap_or("auto").trim().to_ascii_lowercase(),
+        force_gpu: o.get("force_gpu").and_then(Value::as_bool).unwrap_or(false),
+        threads: o.get("threads").and_then(Value::as_u64).map(|v| v.max(1) as u32),
+        filter_threads: o.get("filter_threads").and_then(Value::as_u64).map(|v| v.max(1) as u32),
+        bitrate: o.get("bitrate").and_then(Value::as_str).map(String::from),
+        low_priority: o
+            .get("low_priority")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(crate::hwaccel::low_priority_default),
+    }
+}
+
+impl ProgramRenderOptions {
+    pub(crate) fn encode_options(&self) -> crate::hwaccel::EncodeOptions {
+        let d = crate::hwaccel::EncodeOptions::default();
+        crate::hwaccel::EncodeOptions {
+            codec: Some(self.codec.clone().unwrap_or_else(|| "h264".into())),
+            prefer: if self.prefer.is_empty() { "auto".into() } else { self.prefer.clone() },
+            force_gpu: self.force_gpu,
+            threads: self.threads.unwrap_or(d.threads),
+            filter_threads: self.filter_threads.unwrap_or(d.filter_threads),
+            bitrate: self.bitrate.clone(),
+            low_priority: self.low_priority,
+        }
+    }
+}
+
 /// Render `inputs` over a black canvas into `out`.
 pub fn render_composite(
     width: u32,
@@ -146,6 +204,21 @@ pub fn render_composite(
     fps: u32,
     inputs: &[LayerInput],
     out: &Path,
+) -> Result<Value, String> {
+    render_composite_with_options(width, height, duration_secs, fps, inputs, out, &ProgramRenderOptions::default())
+}
+
+/// Render with explicit hardware-acceleration / resource options. The default
+/// path uses CPU libx264 with capped threads; `force_gpu` requires a usable
+/// hardware encoder (failing rather than silently using CPU).
+pub fn render_composite_with_options(
+    width: u32,
+    height: u32,
+    duration_secs: f64,
+    fps: u32,
+    inputs: &[LayerInput],
+    out: &Path,
+    options: &ProgramRenderOptions,
 ) -> Result<Value, String> {
     if width < 16 || height < 16 || width > 7680 || height > 4320 {
         return Err("canvas dimensions out of range".into());
@@ -169,43 +242,81 @@ pub fn render_composite(
             std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
         }
     }
-    let mut cmd = Command::new(ffmpeg());
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
-        .arg(format!("color=c=black:s={width}x{height}:r={fps}:d={duration_secs}"));
-    for input in inputs {
-        if is_still_image(&input.path) {
-            cmd.arg("-loop").arg("1");
+    let enc_opts = options.encode_options();
+    let codec = enc_opts.codec.clone().unwrap_or_else(|| "h264".into());
+    let (resolved_encoder, resolved_hw, resolved_vendor) = match crate::hwaccel::resolve_encoder(&codec, &enc_opts) {
+        Ok((enc, hw, vendor)) => (enc, hw, vendor),
+        Err(e) => return Err(e),
+    };
+    let build_and_run = |encoder: &str, hw: bool| -> Result<(), String> {
+        let mut cmd = Command::new(ffmpeg());
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+        for arg in enc_opts.global_args() {
+            cmd.arg(arg);
         }
-        cmd.arg("-i").arg(&input.path);
-    }
-    let mut filter = String::from("[0:v]format=yuv420p[base]");
-    let mut prev = "base".to_string();
-    for (i, input) in inputs.iter().enumerate() {
-        let idx = i + 1;
-        let label = format!("l{i}");
-        if let (Some(w), Some(h)) = (input.width, input.height) {
+        cmd.args(["-f", "lavfi", "-i"])
+            .arg(format!("color=c=black:s={width}x{height}:r={fps}:d={duration_secs}"));
+        for input in inputs {
+            if is_still_image(&input.path) {
+                cmd.arg("-loop").arg("1");
+            }
+            cmd.arg("-i").arg(&input.path);
+        }
+        let mut filter = String::from("[0:v]format=yuv420p[base]");
+        let mut prev = "base".to_string();
+        for (i, input) in inputs.iter().enumerate() {
+            let idx = i + 1;
+            let label = format!("l{i}");
+            if let (Some(w), Some(h)) = (input.width, input.height) {
+                filter.push_str(&format!(
+                    ";[{idx}:v]scale={w}:{h},format=yuv420p,setpts=PTS-STARTPTS[{label}]"
+                ));
+            } else {
+                filter.push_str(&format!(
+                    ";[{idx}:v]format=yuv420p,setpts=PTS-STARTPTS[{label}]"
+                ));
+            }
+            let next = format!("o{i}");
             filter.push_str(&format!(
-                ";[{idx}:v]scale={w}:{h},format=yuv420p,setpts=PTS-STARTPTS[{label}]"
+                ";[{prev}][{label}]overlay=x={}:y={}:shortest=0[{next}]",
+                input.x, input.y
             ));
+            prev = next;
+        }
+        cmd.arg("-filter_complex").arg(&filter);
+        cmd.args(["-map", &format!("[{prev}]"), "-t", &format!("{duration_secs}"), "-an"]);
+        cmd.args(["-c:v", encoder]);
+        if !hw {
+            if encoder == "libx264" || encoder == "libx265" {
+                cmd.args(["-preset", "veryfast", "-pix_fmt", "yuv420p"]);
+            }
+        }
+        if let Some(bitrate) = &enc_opts.bitrate {
+            cmd.args(["-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate]);
+        }
+        cmd.args(["-r", &fps.to_string()]);
+        cmd.args(["-threads", &enc_opts.threads.max(1).to_string()]);
+        cmd.arg(out);
+        crate::hwaccel::apply_low_priority(&mut cmd, enc_opts.low_priority);
+        let output = cmd.output().map_err(|e| format!("run ffmpeg: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("ffmpeg composite failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        Ok(())
+    };
+    let mut used_encoder = resolved_encoder.clone();
+    let mut used_hw = resolved_hw;
+    let mut used_vendor = resolved_vendor.clone();
+    if let Err(first_err) = build_and_run(&used_encoder, used_hw) {
+        if used_hw && !enc_opts.force_gpu {
+            // Hardware encode failed at runtime: retry on CPU.
+            used_encoder = crate::hwaccel::cpu_encoder(&codec).to_string();
+            used_hw = false;
+            used_vendor = "cpu".into();
+            build_and_run(&used_encoder, used_hw)?;
         } else {
-            filter.push_str(&format!(
-                ";[{idx}:v]format=yuv420p,setpts=PTS-STARTPTS[{label}]"
-            ));
+            return Err(first_err);
         }
-        let next = format!("o{i}");
-        filter.push_str(&format!(
-            ";[{prev}][{label}]overlay=x={}:y={}:shortest=0[{next}]",
-            input.x, input.y
-        ));
-        prev = next;
-    }
-    cmd.arg("-filter_complex").arg(&filter);
-    cmd.args(["-map", &format!("[{prev}]"), "-t", &format!("{duration_secs}"), "-an"]);
-    cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", &fps.to_string()]);
-    cmd.arg(out);
-    let output = cmd.output().map_err(|e| format!("run ffmpeg: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("ffmpeg composite failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
     let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     if size == 0 {
@@ -220,6 +331,14 @@ pub fn render_composite(
         "duration_secs": duration_secs,
         "fps": fps,
         "layers": inputs.len(),
+        "codec": codec,
+        "encoder": used_encoder,
+        "vendor": used_vendor,
+        "hardware": used_hw,
+        "force_gpu": enc_opts.force_gpu,
+        "threads": enc_opts.threads,
+        "filter_threads": enc_opts.filter_threads,
+        "low_priority": enc_opts.low_priority,
     }))
 }
 

@@ -10,6 +10,7 @@ pub mod descriptor;
 pub mod document;
 pub mod http;
 pub mod http_server;
+pub mod hwaccel;
 pub mod latency;
 pub mod multistream;
 pub mod naming;

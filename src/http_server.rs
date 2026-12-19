@@ -389,6 +389,15 @@ impl ServerState {
             }
             return (200, self.commands_json());
         }
+        if clean == "/api/v1/hwaccel" {
+            if !method.eq_ignore_ascii_case("GET") {
+                return (405, json!({ "error": "method not allowed" }));
+            }
+            let probe = query_param(path, "probe")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            return (200, crate::hwaccel::capabilities_json(probe));
+        }
         if clean == "/api/v1/stats.json" {
             if !method.eq_ignore_ascii_case("GET") {
                 return (405, json!({ "error": "method not allowed" }));
@@ -606,13 +615,15 @@ impl ServerState {
             return self.route_actions("/api/v1/actions/output", body);
         }
         let out = self.derive_program_out(action, effective.out.as_deref());
-        let report = match crate::program::render_composite(
+        let render_options = crate::program::render_options_from_json(obj);
+        let report = match crate::program::render_composite_with_options(
             effective.width(),
             effective.height(),
             effective.duration_secs(),
             effective.fps(),
             &effective.inputs,
             Path::new(&out),
+            &render_options,
         ) {
             Ok(mut r) => {
                 if let Some(m) = r.as_object_mut() {
@@ -1173,13 +1184,15 @@ impl ServerState {
                     height: l.get("height").and_then(Value::as_u64).map(|v| v as u32),
                 });
             }
-            return match crate::program::render_composite(
+            let render_options = crate::program::render_options_from_json(o);
+            return match crate::program::render_composite_with_options(
                 width,
                 height,
                 duration,
                 fps,
                 &inputs,
                 std::path::Path::new(out),
+                &render_options,
             ) {
                 Ok(report) => (200, report),
                 Err(e) => (400, json!({ "error": e })),
@@ -1236,7 +1249,8 @@ impl ServerState {
                 Ok(t) => t,
                 Err(e) => return (400, json!({ "error": e })),
             };
-            return match crate::stinger::render_transition_with_timing(
+            let render_options = crate::program::render_options_from_json(o);
+            return match crate::stinger::render_transition_with_timing_and_options(
                 Path::new(a),
                 Path::new(b),
                 Path::new(out),
@@ -1244,6 +1258,7 @@ impl ServerState {
                 duration,
                 stinger_path,
                 timing,
+                &render_options,
             ) {
                 Ok(report) => (200, report),
                 Err(e) => (400, json!({ "error": e })),

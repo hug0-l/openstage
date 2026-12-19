@@ -193,6 +193,31 @@ pub fn render_transition_with_timing(
     stinger_movie: Option<&Path>,
     timing: StingerTiming,
 ) -> Result<Value, String> {
+    render_transition_with_timing_and_options(
+        clip_a,
+        clip_b,
+        out,
+        offset_secs,
+        duration_secs,
+        stinger_movie,
+        timing,
+        &crate::program::ProgramRenderOptions::default(),
+    )
+}
+
+/// Same as [`render_transition_with_timing`] with explicit encoder/resource
+/// options (hardware acceleration preference, forced GPU, thread caps and
+/// below-normal priority).
+pub fn render_transition_with_timing_and_options(
+    clip_a: &Path,
+    clip_b: &Path,
+    out: &Path,
+    offset_secs: f64,
+    duration_secs: f64,
+    stinger_movie: Option<&Path>,
+    timing: StingerTiming,
+    options: &crate::program::ProgramRenderOptions,
+) -> Result<Value, String> {
     for (label, path) in [("clip_a", clip_a), ("clip_b", clip_b)] {
         if !path.is_file() {
             return Err(format!("{label} not found: {}", path.display()));
@@ -215,80 +240,107 @@ pub fn render_transition_with_timing(
         }
     }
     let use_audio = timing.use_audio;
+    let enc_opts = options.encode_options();
+    let codec = enc_opts.codec.clone().unwrap_or_else(|| "h264".into());
+    let (resolved_encoder, resolved_hw, resolved_vendor) = crate::hwaccel::resolve_encoder(&codec, &enc_opts)?;
+    let use_stinger_audio = use_audio && stinger_movie.map(has_audio_stream).unwrap_or(false);
 
-    let mut cmd = Command::new(ffmpeg());
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(clip_a);
-    cmd.arg("-i").arg(clip_b);
-    if let Some(st) = stinger_movie {
-        if is_still_image(st) {
-            cmd.args(["-loop", "1", "-t"]).arg(format!("{:.3}", timing.out_offset_secs));
+    let run = |encoder: &str, hw: bool| -> Result<(), String> {
+        let mut cmd = Command::new(ffmpeg());
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+        for arg in enc_opts.global_args() {
+            cmd.arg(arg);
         }
-        cmd.arg("-i").arg(st);
-    }
-
-    let mut filter = String::new();
-    let video_label;
-    if let Some(st) = stinger_movie {
-        let swap = timing.swap_time_secs(offset_secs);
-        let end = timing.end_time_secs(offset_secs);
-        // A plays until `swap`, B (time-aligned, last frame repeated if short)
-        // appears at `swap`; the stinger overlay runs from `offset` to `end`.
-        filter.push_str(&format!(
-            "[0:v]format=yuv420p,setpts=PTS-STARTPTS[a];[1:v]format=yuv420p,setpts=PTS-STARTPTS[b];[a][b]overlay=0:0:enable='gte(t,{swap})':eof_action=repeat[ab];[2:v]format=rgba,trim=start=0:end={:.6},setpts=PTS-STARTPTS+{offset_secs}/TB[st];[ab][st]overlay=0:0:eof_action=pass:shortest=0:enable='between(t,{offset_secs},{end})'[v]",
-            timing.out_offset_secs
-        ));
-        video_label = "[v]";
-        let _ = st;
-    } else {
-        filter.push_str(&format!(
-            "[0:v]format=yuv420p,setpts=PTS-STARTPTS[a];[1:v]format=yuv420p,setpts=PTS-STARTPTS[b];[a][b]xfade=transition=fade:duration={duration_secs}:offset={offset_secs}[v]"
-        ));
-        video_label = "[v]";
-    }
-
-    let mut maps: Vec<String> = vec!["-map".into(), video_label.into()];
-    let mut use_stinger_audio = false;
-    if use_audio {
+        cmd.arg("-i").arg(clip_a);
+        cmd.arg("-i").arg(clip_b);
         if let Some(st) = stinger_movie {
-            let swap = timing.swap_time_secs(offset_secs);
-            let window = timing.swap_window_secs();
-            let end = timing.end_time_secs(offset_secs);
-            let offset = offset_secs;
-            // A/B audio swap aligned with the video swap window.
-            filter.push_str(&format!(
-                ";[0:a]atrim=0:{:.6},asetpts=PTS-STARTPTS[au0];[1:a]atrim={swap:.6},asetpts=PTS-STARTPTS[au1];[au0][au1]acrossfade=d={window:.6}[aba]",
-                swap + window
-            ));
-            use_stinger_audio = has_audio_stream(st);
-            if use_stinger_audio {
-                filter.push_str(&format!(
-                    ";[2:a]atrim=0:{:.6},asetpts=PTS-STARTPTS+{offset}/TB[sa];[aba][sa]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]",
-                    timing.out_offset_secs
-                ));
-            } else {
-                filter.push_str(";[aba]anull[aout]");
+            if is_still_image(st) {
+                cmd.args(["-loop", "1", "-t"]).arg(format!("{:.3}", timing.out_offset_secs));
             }
-            let _ = end;
-        } else {
-            filter.push_str(&format!(";[0:a][1:a]acrossfade=d={duration_secs}[aout]"));
+            cmd.arg("-i").arg(st);
         }
-        maps.push("-map".into());
-        maps.push("[aout]".into());
-    }
-    cmd.arg("-filter_complex").arg(&filter);
-    for m in &maps {
-        cmd.arg(m);
-    }
-    cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]);
-    if use_audio {
-        cmd.args(["-c:a", "aac", "-b:a", "128k"]);
-    } else {
-        cmd.arg("-an");
-    }
-    cmd.arg(out);
-    let output = cmd.output().map_err(|e| format!("run ffmpeg: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("ffmpeg transition failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+
+        let mut filter = String::new();
+        let video_label;
+        if stinger_movie.is_some() {
+            let swap = timing.swap_time_secs(offset_secs);
+            let end = timing.end_time_secs(offset_secs);
+            // A plays until `swap`, B (time-aligned, last frame repeated if short)
+            // appears at `swap`; the stinger overlay runs from `offset` to `end`.
+            filter.push_str(&format!(
+                "[0:v]format=yuv420p,setpts=PTS-STARTPTS[a];[1:v]format=yuv420p,setpts=PTS-STARTPTS[b];[a][b]overlay=0:0:enable='gte(t,{swap})':eof_action=repeat[ab];[2:v]format=rgba,trim=start=0:end={:.6},setpts=PTS-STARTPTS+{offset_secs}/TB[st];[ab][st]overlay=0:0:eof_action=pass:shortest=0:enable='between(t,{offset_secs},{end})'[v]",
+                timing.out_offset_secs
+            ));
+            video_label = "[v]";
+        } else {
+            filter.push_str(&format!(
+                "[0:v]format=yuv420p,setpts=PTS-STARTPTS[a];[1:v]format=yuv420p,setpts=PTS-STARTPTS[b];[a][b]xfade=transition=fade:duration={duration_secs}:offset={offset_secs}[v]"
+            ));
+            video_label = "[v]";
+        }
+
+        let mut maps: Vec<String> = vec!["-map".into(), video_label.into()];
+        if use_audio {
+            if stinger_movie.is_some() {
+                let swap = timing.swap_time_secs(offset_secs);
+                let window = timing.swap_window_secs();
+                let offset = offset_secs;
+                // A/B audio swap aligned with the video swap window.
+                filter.push_str(&format!(
+                    ";[0:a]atrim=0:{:.6},asetpts=PTS-STARTPTS[au0];[1:a]atrim={swap:.6},asetpts=PTS-STARTPTS[au1];[au0][au1]acrossfade=d={window:.6}[aba]",
+                    swap + window
+                ));
+                if use_stinger_audio {
+                    filter.push_str(&format!(
+                        ";[2:a]atrim=0:{:.6},asetpts=PTS-STARTPTS+{offset}/TB[sa];[aba][sa]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]",
+                        timing.out_offset_secs
+                    ));
+                } else {
+                    filter.push_str(";[aba]anull[aout]");
+                }
+            } else {
+                filter.push_str(&format!(";[0:a][1:a]acrossfade=d={duration_secs}[aout]"));
+            }
+            maps.push("-map".into());
+            maps.push("[aout]".into());
+        }
+        cmd.arg("-filter_complex").arg(&filter);
+        for m in &maps {
+            cmd.arg(m);
+        }
+        cmd.args(["-c:v", encoder]);
+        if !hw && (encoder == "libx264" || encoder == "libx265") {
+            cmd.args(["-preset", "veryfast", "-pix_fmt", "yuv420p"]);
+        }
+        if let Some(bitrate) = &enc_opts.bitrate {
+            cmd.args(["-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate]);
+        }
+        cmd.args(["-movflags", "+faststart", "-threads", &enc_opts.threads.max(1).to_string()]);
+        if use_audio {
+            cmd.args(["-c:a", "aac", "-b:a", "128k"]);
+        } else {
+            cmd.arg("-an");
+        }
+        cmd.arg(out);
+        crate::hwaccel::apply_low_priority(&mut cmd, enc_opts.low_priority);
+        let output = cmd.output().map_err(|e| format!("run ffmpeg: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("ffmpeg transition failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        Ok(())
+    };
+    let mut used_encoder = resolved_encoder;
+    let mut used_hw = resolved_hw;
+    let mut used_vendor = resolved_vendor;
+    if let Err(first_err) = run(&used_encoder, used_hw) {
+        if used_hw && !enc_opts.force_gpu {
+            used_encoder = crate::hwaccel::cpu_encoder(&codec).to_string();
+            used_hw = false;
+            used_vendor = "cpu".into();
+            run(&used_encoder, used_hw)?;
+        } else {
+            return Err(first_err);
+        }
     }
     let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     if size == 0 {
@@ -304,7 +356,15 @@ pub fn render_transition_with_timing(
         "use_audio": use_audio,
         "stinger_audio_mixed": use_stinger_audio,
         "timing": timing.to_json(),
-        "warnings": timing.warnings,
+        "warnings": timing.warnings.clone(),
+        "codec": codec,
+        "encoder": used_encoder,
+        "vendor": used_vendor,
+        "hardware": used_hw,
+        "force_gpu": enc_opts.force_gpu,
+        "threads": enc_opts.threads,
+        "filter_threads": enc_opts.filter_threads,
+        "low_priority": enc_opts.low_priority,
     });
     if stinger_movie.is_some() {
         if let Some(o) = report.as_object_mut() {
