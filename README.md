@@ -118,11 +118,15 @@ explicit `encoder` is strict and `device` is NVENC numeric index or `any`.
 - **Destination metadata, removal and Add Destination modal**: `add-destination` and
   `update-destination` accept `name`, `encoding_preset`, `audio_track` (`mix`/`none`/`track:1..8`),
   `audio_track_map` (`auto` or `1:0,2:1`), `bitrate_kbps`, `location`, `stream_delay_ms`,
-  `captions_cea608` and `add_to_multistream`; `remove-destination` removes a destination (and stops
-  the broadcast when it was active). `destinationEntries` in `/api/v1/state/outputs` and action
-  responses expose the metadata, preset snapshot, deterministic `estimatedMemoryMb` estimate and
-  derived `warnings`. The Output Settings detail editor saves these fields, and the Add
-  Destination modal offers the same fields with the add-to-multistream flag.
+  `captions_cea608`, `add_to_multistream`, and optional live-publisher encode fields (`prefer`,
+  `encoder`, `device`/`gpu`, `force_gpu`, `threads`, `filter_threads`, `low_priority`);
+  `remove-destination` removes a destination (and stops the broadcast when it was active).
+  `destinationEntries` in `/api/v1/state/outputs` and action responses expose the metadata,
+  preset snapshot, encode fields (`encodePrefer`/`encodeEncoder`/`encodeDevice`/
+  `encodeForceGpu`/`encodeThreads`/`encodeFilterThreads`/`encodeLowPriority`), deterministic
+  `estimatedMemoryMb` estimate and derived `warnings`. The Output Settings detail editor saves
+  these fields, and the Add Destination modal offers the same fields with the
+  add-to-multistream flag.
 - **Encoder preset catalog**: `GET /api/v1/encoder-presets` lists the own built-in presets
   (formats, codecs, resolution, frame rate, bitrates, audio settings, estimated memory) plus
   custom presets and the selected id; `POST /api/v1/encoder-presets` supports `list`, `select`,
@@ -139,15 +143,20 @@ explicit `encoder` is strict and `device` is NVENC numeric index or `any`.
   (nested `keying` plus flattened fields), and are applied by program renders. The Keying / Filters
   dialog is available from the Inspector Chroma tab and Studio Tools and includes Render preview.
   Flattened chroma colors round-trip through the parser.
-- **Authoritative live monitor keying**: `GET /api/v1/program/keyed-frame?layer=<0>&path=<media>&width=<16..1920>&t=<secs>`
-  renders a real PNG frame (RGBA, keyed-out pixels transparent) through the same ffmpeg keying
-  chain function used by the program compositor, using the selected `ProgramConfig` layer's
-  keying and either that layer's path or an explicit media `path`. The Preview and Program
-  monitors use this server frame when keying is configured (Preview: selected layer, Program:
-  primary live layer): the original media element stays mounted for transport/audio/metring,
-  while an overlaid server-keyed image is refreshed once for stills and about every 700 ms at
-  the video playhead for videos. Monitor meta/caption marks keyed views. The earlier browser
-  canvas approximation was removed; ffmpeg output is authoritative.
+- **Authoritative live monitor keying**: the Preview and Program monitors consume a real
+  server-streamed MJPEG endpoint,
+  `GET /api/v1/program/keyed-stream?layer=<0>&path=<media>&width=<16..1920>&height=<16..1920>&fps=<1..10>&t=<secs>`
+  (`multipart/x-mixed-replace; boundary=openstageframe`). Each JPEG frame is rendered by ffmpeg
+  with the same shared keying chain as the program compositor, scaled/letterboxed into the
+  requested black canvas (transparent keyed pixels become black), at a bounded rate (default
+  5 fps, max 10). Stream parameters are validated and cloned under the state lock, then the
+  connection worker streams without holding the mutex so other requests stay responsive;
+  write failures on client disconnect stop the loop. The single-frame
+  `GET /api/v1/program/keyed-frame` PNG endpoint remains for compatibility and pixel tests.
+  The UI uses `<img src="/api/v1/program/keyed-stream?...">` when the selected/primary layer has
+  keying configured (the original media element stays mounted for transport/audio/metering);
+  monitor meta/caption marks keyed views. The earlier browser canvas approximation was removed;
+  ffmpeg output is authoritative.
 - **Outbound live publishing**: `POST /api/v1/actions/output` supports `publish` / `unpublish`
   and `start-broadcast` with a media source (`source`/`input`/`media` body field, destination
   `location` file, or the configured/rendered program out file); `stop-broadcast` stops the
@@ -162,24 +171,44 @@ explicit `encoder` is strict and `device` is NVENC numeric index or `any`.
   explicit validation errors; MPEG-TS accepts H.264/HEVC/VP9/AV1 with AAC/MP3/Opus/none audio;
   local HLS uses MPEG-TS segments for H.264/HEVC and fMP4 segments (`init.mp4` +
   `segment_%03d.m4s`) for VP9/AV1. The publisher probes the configured ffmpeg binary for
-  available encoders (`libx264`/`libopenh264`, `libx265`/`libkvazaar`, `libvpx-vp9`,
-  `libsvtav1`/`libaom-av1`/`librav1e`) and selects the first available encoder, returning clear
-  validation errors when no encoder or ffmpeg probe is available.
+  available encoders and integrates the shared hardware-acceleration selection
+  (`hwaccel::resolve_encoder`): optional `prefer`/`encoder`/`device`/`gpu`/`force_gpu`/
+  `threads`/`filter_threads`/`low_priority`/`codec` fields are accepted on the publish request
+  (top-level or nested `encode`/`publish_encode`/`encode_options` object) and as destination
+  metadata, with request fields overriding destination fields. The default is CPU
+  (`prefer: cpu`); `prefer: auto` or a vendor list probes hardware encoders (e.g. `h264_amf`,
+  `h264_nvenc`) and falls back to an available CPU software encoder (`libx264`/`libopenh264`,
+  `libx265`/`libkvazaar`, `libvpx-vp9`, `libsvtav1`/`libaom-av1`/`librav1e`) unless
+  `force_gpu: true`, which fails with a validation error when hardware is unavailable or when
+  combined with `prefer: cpu`. An unexpected hardware encoder runtime failure automatically
+  retries the publisher with the CPU fallback plan unless `force_gpu` was set. Records report
+  `encoder`, `hardware`, `vendor`, `encodePrefer` and `commandArgs` (including NVENC `-gpu`
+  args when selected); RTMP/FLV still validates H.264/AAC only. Automated tests cover real
+  H.264 AMF publishing to local HLS and a local SRT listener on hosts where `h264_amf` is
+  usable, plus CPU selection, destination-level encode fields, explicit CPU encoder and
+  forced-GPU validation.
   Audio/delay/captions: `audioTrackMap` pairs `source:destination` (0-based, sorted by
   destination, duplicate destinations rejected) emit multiple `-map 0:a:<src>?` entries;
   `track:N` selects `0:a:{N-1}?`, `none` emits `-an`, otherwise the first audio stream is used.
   `streamDelayMs` applies real `tpad=start_duration=<s>:start_mode=add:color=black` video delay
   and `adelay=<ms>:all=1` audio delay (`-af` for one track, per-output `-filter:a:N` for
-  multiple). `captionsCea608` adds `-a53cc 1` after probing that ffmpeg exposes `-a53cc` and
-  only for H.264/HEVC video (A/53 side-data pass-through); VP9/AV1 or ffmpeg builds without
-  `-a53cc` return explicit validation errors instead of silently storing the flag.
+  multiple). Caption authoring: a publish request may supply `captions_text`/`caption_text`
+  (plain text or SRT-like text with timestamps) or `captions_file`/`captions_srt`/`captions_vtt`
+  (`.srt`/`.vtt` path); captions are then burned into the video via the ffmpeg `subtitles`
+  filter (libass), with probe validation (explicit error when ffmpeg lacks the `subtitles`
+  filter) and temporary SRT cleanup when the publisher stops. Authored captions take precedence
+  over the pass-through flag. Without authored input, `captionsCea608` adds `-a53cc 1` after
+  probing that ffmpeg exposes `-a53cc` and only for H.264/HEVC video (real A/53 side-data
+  pass-through from the source), returning explicit validation errors for VP9/AV1 or builds
+  without `-a53cc` instead of silently storing the flag.
   Publishers carry PID/status/start/stop/exit code/error/warnings/input kind/codec/encoder/
-  audio track sources/command args, acquire a hardware-acceleration capacity permit (429 on
-  capacity refusal), run with low-priority process settings and stop gracefully by writing `q`
-  to ffmpeg stdin with a bounded wait before a forced kill. `GET /api/v1/publish` (and
-  `POST /api/v1/publish` `status`/`publish`/`unpublish`) exposes live status, active
-  destination, records and recent history. Output Settings adds a **Publish media source**
-  field, **Publish now**, and publish status/warning rows.
+  hardware/vendor/audio track sources/captions mode/command args, acquire a
+  hardware-acceleration capacity permit (429 on capacity refusal), run with low-priority
+  process settings and stop gracefully by writing `q` to ffmpeg stdin with a bounded wait
+  before a forced kill. `GET /api/v1/publish` (and `POST /api/v1/publish`
+  `status`/`publish`/`unpublish`) exposes live status, active destination, records and recent
+  history. Output Settings adds a **Publish media source** field, **Publish now**, and publish
+  status/warning rows.
 - **Multistream destination linking**: adding or updating a destination with
   `add_to_multistream` (default `true`) links it into the multistream controller with
   `rtmp_url = target` and `rtmp_key = stream_key`; when no session exists the default local

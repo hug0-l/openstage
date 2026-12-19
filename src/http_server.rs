@@ -78,6 +78,18 @@ pub fn default_app() -> App {
     app
 }
 
+/// Prepared parameters for one multipart MJPEG keyed monitor stream.
+#[derive(Clone)]
+pub struct KeyedStreamSpec {
+    pub path: String,
+    pub keying: Option<crate::program::LayerKeying>,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub start_time: f64,
+    pub is_still: bool,
+}
+
 /// Routing state: document model + latency governor + session parameters.
 /// `qpcTimestamp` is a monotonic nanosecond counter since the state was created
 /// (the platform QPC clock normalised to nanoseconds, as in the verified handlers).
@@ -895,6 +907,65 @@ impl ServerState {
         Ok(None)
     }
 
+    /// Merge optional publisher encode fields from the destination metadata
+    /// with request overrides (`encode`/`publish_encode`/`encode_options`
+    /// nested objects then top-level fields) into a JSON map suitable for
+    /// `hwaccel::EncodeOptions::from_json`.
+    fn encode_options_map_for_publish(
+        &self,
+        entry: &crate::outputs::DestinationEntry,
+        obj: &Map<String, Value>,
+    ) -> Map<String, Value> {
+        let mut map = Map::new();
+        if !entry.encode_prefer.trim().is_empty() {
+            map.insert("prefer".into(), json!(entry.encode_prefer));
+        }
+        if let Some(v) = &entry.encode_encoder {
+            map.insert("encoder".into(), json!(v));
+        }
+        if let Some(v) = &entry.encode_device {
+            map.insert("device".into(), json!(v));
+        }
+        if entry.encode_force_gpu {
+            map.insert("force_gpu".into(), json!(true));
+        }
+        if let Some(v) = entry.encode_threads {
+            map.insert("threads".into(), json!(v));
+        }
+        if let Some(v) = entry.encode_filter_threads {
+            map.insert("filter_threads".into(), json!(v));
+        }
+        if let Some(v) = entry.encode_low_priority {
+            map.insert("low_priority".into(), json!(v));
+        }
+        let allowed = [
+            "codec",
+            "prefer",
+            "encoder",
+            "device",
+            "gpu",
+            "force_gpu",
+            "threads",
+            "filter_threads",
+            "low_priority",
+        ];
+        for nested_key in ["encode", "publish_encode", "publishEncode", "encode_options", "encodeOptions"] {
+            if let Some(Value::Object(nested)) = obj.get(nested_key) {
+                for key in allowed {
+                    if let Some(v) = nested.get(key) {
+                        map.insert(key.to_string(), v.clone());
+                    }
+                }
+            }
+        }
+        for key in allowed {
+            if let Some(v) = obj.get(key) {
+                map.insert(key.to_string(), v.clone());
+            }
+        }
+        map
+    }
+
     /// Validate/plan and start a publisher for a registered destination.
     /// When `require_source` is false and no source resolves, returns `Ok(None)`
     /// (legacy broadcast-state-only behavior). Errors are `(status, body)`.
@@ -924,8 +995,23 @@ impl ServerState {
             }
             return Ok(None);
         };
+        let encode_map = self.encode_options_map_for_publish(&entry, obj);
+        let encode_opts = match crate::hwaccel::EncodeOptions::from_json(&encode_map) {
+            Ok(o) => o,
+            Err(e) => return Err((400, json!({ "error": format!("invalid encode options: {e}") }))),
+        };
+        let caption = match crate::publish::CaptionAuthoring::from_request(obj) {
+            Ok(c) => c,
+            Err(e) => return Err((400, json!({ "error": e }))),
+        };
         let preset = self.encoder_presets.find(&entry.encoding_preset);
-        let plan = match crate::publish::plan_publish(&entry, preset.as_ref(), &source) {
+        let plan = match crate::publish::plan_publish_request(
+            &entry,
+            preset.as_ref(),
+            &source,
+            &encode_opts,
+            &caption,
+        ) {
             Ok(p) => p,
             Err(e) => return Err((400, json!({ "error": e }))),
         };
@@ -2167,6 +2253,82 @@ impl ServerState {
         }
     }
 
+    /// `GET /api/v1/program/keyed-stream?layer=<0-based>&path=<media>&width=<16..1920>&height=<16..1920>&fps=<1..10>&t=<secs>`
+    /// — validate stream parameters under the server lock and return a scoped
+    /// [`KeyedStreamSpec`] clone so the connection thread can stream multipart
+    /// MJPEG frames without holding the state mutex (other requests stay
+    /// responsive while a monitor stream is open).
+    fn prepare_keyed_stream(&self, target: &str) -> Result<KeyedStreamSpec, ServerResponse> {
+        let err = |status: u16, msg: String| ServerResponse::json(status, &json!({ "error": msg }), None);
+        let layer = match query_param(target, "layer") {
+            Some(raw) => match raw.trim().parse::<usize>() {
+                Ok(n) => n,
+                Err(_) => return Err(err(400, "'layer' must be a non-negative integer".into())),
+            },
+            None => 0,
+        };
+        let Some(layer_cfg) = self.program.inputs.get(layer) else {
+            return Err(err(
+                404,
+                format!(
+                    "program layer {layer} not configured ({} program layer(s) configured)",
+                    self.program.inputs.len()
+                ),
+            ));
+        };
+        let path = query_param(target, "path")
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| layer_cfg.path.clone());
+        if path.chars().any(|c| c.is_control()) {
+            return Err(err(400, "'path' must not contain control characters".into()));
+        }
+        if !Path::new(&path).is_file() {
+            return Err(err(404, format!("keyed stream media not found: {path}")));
+        }
+        let width = match query_param(target, "width").or_else(|| query_param(target, "w")) {
+            Some(raw) => match raw.trim().parse::<u32>() {
+                Ok(w) if (16..=1920).contains(&w) => w,
+                _ => return Err(err(400, "'width' must be an integer 16..=1920".into())),
+            },
+            None => 640,
+        };
+        let height = match query_param(target, "height").or_else(|| query_param(target, "h")) {
+            Some(raw) => match raw.trim().parse::<u32>() {
+                Ok(h) if (16..=1920).contains(&h) => h,
+                _ => return Err(err(400, "'height' must be an integer 16..=1920".into())),
+            },
+            None => 360,
+        };
+        let fps = match query_param(target, "fps") {
+            Some(raw) => match raw.trim().parse::<u32>() {
+                Ok(f) if (1..=10).contains(&f) => f,
+                _ => return Err(err(400, "'fps' must be an integer 1..=10".into())),
+            },
+            None => 5,
+        };
+        let start_time = match query_param(target, "time").or_else(|| query_param(target, "t")) {
+            Some(raw) => match raw.trim().parse::<f64>() {
+                Ok(t) if t.is_finite() && (0.0..=86_400.0).contains(&t) => t,
+                _ => return Err(err(400, "'time' must be a finite number 0..=86400".into())),
+            },
+            None => 0.0,
+        };
+        let lower = path.to_ascii_lowercase();
+        let is_still = [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"]
+            .iter()
+            .any(|ext| lower.ends_with(ext));
+        Ok(KeyedStreamSpec {
+            path,
+            keying: layer_cfg.keying.clone(),
+            width,
+            height,
+            fps,
+            start_time,
+            is_still,
+        })
+    }
+
     /// Route a GET `/api/v1/media?path=<file>` (or `?shot=<1-based id>`) request.
     /// Serves local image/video/audio files referenced by shots with `GET`/`206`
     /// byte-range support; unknown types or unreadable files return `404`.
@@ -2511,6 +2673,98 @@ impl Drop for HttpServer {
     fn drop(&mut self) { self.stop(); }
 }
 
+const KEYED_STREAM_BOUNDARY: &str = "openstageframe";
+
+/// Stream bounded-fps multipart MJPEG keyed frames for one connection. The
+/// caller prepared `spec` under the state lock and released it, so slow
+/// clients only occupy this connection worker; write failures stop the loop
+/// and release the client socket.
+fn stream_keyed_mjpeg(mut stream: TcpStream, spec: KeyedStreamSpec) {
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(2500)));
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary={KEYED_STREAM_BOUNDARY}\r\nCache-Control: no-store\r\nPragma: no-cache\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+    );
+    if stream.write_all(header.as_bytes()).is_err() || stream.flush().is_err() {
+        return;
+    }
+    let fps = spec.fps.clamp(1, 10);
+    let interval = Duration::from_millis((1000 / fps as u64).max(1));
+    let mut index: u64 = 0;
+    let mut t = spec.start_time;
+    let mut cached_still: Option<Vec<u8>> = None;
+    let mut failures: u32 = 0;
+    let started = Instant::now();
+    loop {
+        let frame_started = Instant::now();
+        let rendered = if spec.is_still {
+            if let Some(jpg) = &cached_still {
+                Ok(jpg.clone())
+            } else {
+                let r = crate::program::render_keyed_frame_jpeg(
+                    &spec.path,
+                    spec.keying.as_ref(),
+                    spec.width,
+                    spec.height,
+                    None,
+                );
+                if let Ok(jpg) = &r {
+                    cached_still = Some(jpg.clone());
+                }
+                r
+            }
+        } else {
+            crate::program::render_keyed_frame_jpeg(
+                &spec.path,
+                spec.keying.as_ref(),
+                spec.width,
+                spec.height,
+                Some(t),
+            )
+        };
+        match rendered {
+            Ok(jpg) => {
+                failures = 0;
+                let part_head = format!(
+                    "--{KEYED_STREAM_BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nX-Frame-Index: {index}\r\n\r\n",
+                    jpg.len()
+                );
+                if stream.write_all(part_head.as_bytes()).is_err() {
+                    break;
+                }
+                if stream.write_all(&jpg).is_err() {
+                    break;
+                }
+                if stream.write_all(b"\r\n").is_err() || stream.flush().is_err() {
+                    break;
+                }
+                index += 1;
+            }
+            Err(_) => {
+                failures += 1;
+                if spec.is_still {
+                    break;
+                }
+                if failures > 3 {
+                    t = 0.0;
+                }
+                if index == 0 && failures > fps.saturating_mul(3).max(6) {
+                    break;
+                }
+            }
+        }
+        if !spec.is_still {
+            t += 1.0 / fps as f64;
+        }
+        if started.elapsed() > Duration::from_secs(1800) {
+            break;
+        }
+        let elapsed = frame_started.elapsed();
+        if elapsed < interval {
+            thread::sleep(interval - elapsed);
+        }
+    }
+}
+
 fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<ServerState>>) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(CONNECTION_TIMEOUT));
@@ -2530,6 +2784,22 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<ServerState>>) {
             return;
         }
     };
+    let clean_target = request.target.split('?').next().unwrap_or(&request.target);
+    if request.method.eq_ignore_ascii_case("GET") && clean_target == "/api/v1/program/keyed-stream" {
+        // Lock only to validate and clone the scoped stream spec; the MJPEG
+        // streaming loop runs without the state mutex.
+        let prepared = {
+            let guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.prepare_keyed_stream(&request.target)
+        };
+        match prepared {
+            Ok(spec) => stream_keyed_mjpeg(stream, spec),
+            Err(resp) => {
+                let _ = write_response(&mut stream, &resp);
+            }
+        }
+        return;
+    }
     let response = {
         let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.handle_request_with_range(&request.method, &request.target, request.range.as_deref(), &request.body)

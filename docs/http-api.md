@@ -748,6 +748,12 @@ displays fed by the polling loop.
   `streamDelayMs`, `captionsCea608` (CEA-608/708 checkbox), `addToMultistream`.
 - `estimatedMemoryMb` — deterministic estimate: 96 MB pipeline overhead + three RGBA
   frame buffers + frame-rate term + bitrate term (`w*h*12/1 MiB + w*h*12*fps/(1 MiB*30)`).
+- Optional live-publisher encode fields: `encodePrefer` (default `"cpu"`; accepts `auto`, or
+  comma-separated vendor order `nvidia`/`amd`/`intel`/`microsoft`/`vaapi`/`cpu`),
+  `encodeEncoder`, `encodeDevice`, `encodeForceGpu`, `encodeThreads` (1..=256),
+  `encodeFilterThreads` (1..=256), `encodeLowPriority`. Accepted on add/update via
+  `prefer`, `encoder`, `device`/`gpu`, `force_gpu`, `threads`, `filter_threads`,
+  `low_priority` (and `encode_*` aliases); publish requests can override them per request.
 - `warnings` — warning/help rows derived from the metadata: missing preset after a
   custom preset is deleted, stream delay >= 1000 ms or > 30000 ms, bitrate > 50000
   kbps, RTMP/RTMPS without a separate stream key, captions enabled, estimated memory
@@ -890,14 +896,25 @@ Publisher media sources:
 
 Publisher process behavior:
 
-- ffmpeg arguments use the destination encoding preset snapshot. The publisher probes
-  `ffmpeg -encoders` (cached per binary) and picks the first available encoder:
-  `libx264`/`libopenh264` (h264), `libx265`/`libkvazaar` (hevc), `libvpx-vp9` (vp9),
-  `libsvtav1`/`libaom-av1`/`librav1e` (av1). An unavailable ffmpeg or missing encoder returns
-  an explicit validation error. Args include encoder tuning (`-preset veryfast -tune zerolatency`
-  for x264/x265, `-deadline realtime -cpu-used 8` for VP9, `-preset 10` for SVT-AV1,
-  `-cpu-used 8 -deadline realtime` for libaom-av1), scale to preset resolution, fps, bitrate
-  with `-b:v/-maxrate/-bufsize`, and output-specific muxer flags.
+- ffmpeg arguments use the destination encoding preset snapshot and the shared
+  hardware-acceleration selection (`hwaccel::resolve_encoder`). The publisher probes
+  `ffmpeg -encoders` (cached per binary) and selects hardware encoders when requested
+  (`prefer: auto` or vendor list, or explicit `encoder`), otherwise falls back to available
+  CPU software encoders: `libx264`/`libopenh264` (h264), `libx265`/`libkvazaar` (hevc),
+  `libvpx-vp9` (vp9), `libsvtav1`/`libaom-av1`/`librav1e` (av1). Encode options are merged
+  from destination metadata then publish-request overrides (`prefer`, `encoder`,
+  `device`/`gpu`, `force_gpu`, `threads`, `filter_threads`, `low_priority`, `codec`; also
+  accepted inside `encode`/`publish_encode`/`encode_options` objects). Default is `prefer: cpu`
+  for backward compatibility. `force_gpu: true` requires usable hardware and returns a
+  validation error otherwise or when combined with `prefer: cpu`; without `force_gpu` an
+  unavailable hardware encoder or runtime hardware failure automatically falls back to the
+  CPU encoder (the record reports `hardware: false`, `vendor: "cpu"` and a warning on runtime
+  fallback). VP9 has no hardware selection path (explicit `force_gpu`/mismatched `encoder`/
+  `device` are validation errors). Hardware encoder args include any
+  `hwaccel::EncodeOptions::encoder_args` (e.g. NVENC `-gpu`). Args include software encoder
+  tuning (`-preset veryfast -tune zerolatency` for x264/x265, `-deadline realtime -cpu-used 8`
+  for VP9, `-preset 10` for SVT-AV1, `-cpu-used 8 -deadline realtime` for libaom-av1), scale
+  to preset resolution, fps, bitrate with `-b:v/-maxrate/-bufsize`, and output muxer flags.
 - Audio routing: `audioTrackMap` explicit pairs `source:destination` (0-based, `0..=16`) are
   sorted by destination index and mapped as multiple `-map 0:a:<source>?` entries; duplicate
   destination indices or malformed pairs return `400`. With `"auto"` map, `audioTrack`
@@ -907,21 +924,34 @@ Publisher process behavior:
   `tpad=start_duration=<seconds>:start_mode=add:color=black` to the video filter chain and
   `adelay=<ms>:all=1` to audio (`-af` for one mapped track, `-filter:a:N` per output track for
   multiple mapped tracks).
-- CEA-608/708 captions: `captionsCea608: true` requires ffmpeg to expose `-a53cc` (detected
-  via `ffmpeg -h full`) and H.264 or HEVC video; when satisfied the args include `-a53cc 1`
-  (A/53 caption side-data pass-through from the source). VP9/AV1 video or ffmpeg builds
-  without `-a53cc` return explicit validation errors instead of silently storing the flag.
+- Caption authoring and pass-through:
+  - Authored captions: publish requests may supply `captions_text`/`caption_text` (plain text or
+    SRT-like text containing `-->`; up to 8000 chars) or a caption file via `captions_file`/
+    `caption_file`/`captions_srt`/`captions_vtt` (existing `.srt` or `.vtt`). Captions are
+    burned into the video with the ffmpeg `subtitles` filter (libass): plan requires ffmpeg to
+    expose the `subtitles` filter (probed from `ffmpeg -filters`), otherwise returns an explicit
+    validation error. Plain text is wrapped into a single SRT cue; SRT-like text is written
+    verbatim; generated temp SRT files are removed when the publisher stops or its start fails.
+    Authored captions set `captionsMode: "burn-in"`, take precedence over `captions_cea608`,
+    and do not add `-a53cc`. They are burn-in only, not embedded CEA-608/708 side data.
+  - Pass-through: without authored input, `captionsCea608: true` requires ffmpeg to expose
+    `-a53cc` (detected via `ffmpeg -h full`) and H.264 or HEVC video; when satisfied the args
+    include `-a53cc 1` (A/53 caption side-data pass-through from the source). VP9/AV1 video or
+    ffmpeg builds without `-a53cc` return explicit validation errors instead of silently
+    storing the flag.
 - Each publisher acquires a hardware-acceleration capacity permit
   (`hwaccel::acquire_job` with `OPENSTAGE_PUBLISH_CAPACITY_WAIT_MS`, default 1500 ms); a
   capacity refusal returns `429` with the `capacity:` error. Processes run with the shared
   low-priority policy and `EncodeOptions` thread/filter-thread limits.
 - Status records expose `destination`, `protocol`, `outputFormat`, `outputTarget`, `source`,
-  `inputKind`, `videoCodec`, `encoder`, `audioCodec`, `audioTrackSources`, `streamDelayMs`,
-  `captionsMode`, `pid`, `status` (`publishing`/`stopped`/`failed`), `startedMs`, `stoppedMs`,
-  `exitCode`, `error`, `warnings`, `commandArgs` and `ffmpeg`. Graceful stop writes `q` to
-  ffmpeg stdin and waits up to `OPENSTAGE_PUBLISH_STOP_MS` (default 1500 ms) before a forced
-  kill. Unexpected child exit is reaped on the next request: the record becomes `failed`
-  (with stderr tail in `error`) or `stopped`, and the matching broadcast is stopped.
+  `inputKind`, `videoCodec`, `encoder`, `hardware`, `vendor`, `encodePrefer`, `forceGpu`,
+  `audioCodec`, `audioTrackSources`, `streamDelayMs`, `captionsMode`, `pid`, `status`
+  (`publishing`/`stopped`/`failed`), `startedMs`, `stoppedMs`, `exitCode`, `error`, `warnings`,
+  `commandArgs` and `ffmpeg`. Graceful stop writes `q` to ffmpeg stdin and waits up to
+  `OPENSTAGE_PUBLISH_STOP_MS` (default 1500 ms) before a forced kill. Unexpected child exit is
+  reaped on the next request: the record becomes `stopped` on success, or `failed` with stderr
+  tail and (for unforced hardware plans with a CPU fallback) an automatic CPU retry; otherwise
+  the matching broadcast is stopped.
 - Status API: `GET /api/v1/publish` (alias `GET /api/v1/state/publish`) returns
   `{ supportedProtocols, unsupportedLivePublish, activeDestination, activeCount,
   activeDestinations, publishers, history, ffmpeg }`. `POST /api/v1/publish` accepts
@@ -970,12 +1000,35 @@ Query parameters:
   return `400`.
 
 Rendering failures return `400` with `{ "error": "keyed frame failed: ..." }`; non-GET
-requests return `405`. The embedded Web GUI uses this endpoint for Preview/Program monitor
-keying whenever the corresponding layer has keying configured: the media element stays
-mounted for transport/audio/metering, an overlaid `<img>` shows the server-keyed frame
-(refreshed once per config change for stills and about every 700 ms at the video playhead for
-videos), and monitor meta/caption marks keyed views. The earlier browser canvas approximation
-was removed (`app.js` builds `/api/v1/program/keyed-frame` URLs via `keyedFrameUrl`).
+requests return `405`. This one-shot endpoint is kept for compatibility and tests.
+
+### Multipart MJPEG keyed monitor stream
+
+`GET /api/v1/program/keyed-stream` returns
+`multipart/x-mixed-replace; boundary=openstageframe` with `Cache-Control: no-store` and
+`Pragma: no-cache`. Each part is `Content-Type: image/jpeg` with `Content-Length` and
+`X-Frame-Index: N`; frame pixels come from ffmpeg using the same
+`program::layer_keying_filter_suffix` chain, scaled/letterboxed
+(`force_original_aspect_ratio=decrease` + centered overlay) into a black
+`width` x `height` canvas and encoded as MJPEG (`-q:v 5`), so transparent keyed pixels
+composite to black.
+
+- Query: `layer` (default 0, out-of-range 404), optional `path`, `width`/`w` (16..=1920,
+  default 640), `height`/`h` (16..=1920, default 360), `fps` (1..=10, default 5), optional
+  `time`/`t` (0..=86400 start time for video). Invalid parameters return `400` JSON before
+  streaming; missing media returns `404`.
+- Validation and cloning happen while holding the server state lock; the multipart loop then
+  runs on the connection worker thread without the lock, so concurrent API requests are not
+  blocked. Writes are bounded by a 2.5 s socket timeout and any write/flush failure ends the
+  loop and releases the socket. Still images are rendered once and repeated at the bounded
+  rate; videos advance the seek time by `1/fps` per frame (wrapping to 0 after seek failures).
+  The stream also ends after 30 minutes as a safety bound.
+- The Web GUI Preview/Program monitors consume this endpoint directly with an overlaid `<img>`
+  (`keyedStreamUrl` in `app.js`, 640x360 @ 5 fps) whenever the corresponding layer has keying
+  configured; the media element stays mounted for playback/transport/audio and the monitor
+  meta/caption marks keyed views. The earlier browser canvas approximation was removed. Tests
+  open a real loopback TCP stream, read multiple JPEG frames, pixel-verify a frame, and issue
+  concurrent requests while the stream is open.
 
 ## Web GUI publish controls (2026-12-19)
 

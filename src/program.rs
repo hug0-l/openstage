@@ -576,6 +576,50 @@ pub fn render_keyed_frame_png(
     Ok(output.stdout)
 }
 
+/// Render one keyed preview frame as JPEG for the multipart MJPEG stream,
+/// using the same keying chain as the compositor, scaled/letterboxed into a
+/// `width` x `height` black canvas (transparent keyed pixels become black).
+pub fn render_keyed_frame_jpeg(
+    path: &str,
+    keying: Option<&LayerKeying>,
+    width: u32,
+    height: u32,
+    time_secs: Option<f64>,
+) -> Result<Vec<u8>, String> {
+    if !Path::new(path).is_file() {
+        return Err(format!("layer input not found: {path}"));
+    }
+    if !(16..=1920).contains(&width) || !(16..=1920).contains(&height) {
+        return Err("width/height must be 16..=1920".into());
+    }
+    let mut cmd = Command::new(ffmpeg());
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    if let Some(t) = time_secs {
+        if !t.is_finite() || t < 0.0 || t > 86_400.0 {
+            return Err("time must be between 0 and 86400 seconds".into());
+        }
+        if t > 0.0 {
+            cmd.arg("-ss").arg(format!("{t:.3}"));
+        }
+    }
+    cmd.arg("-i").arg(path);
+    let suffix = layer_keying_filter_suffix(keying);
+    let filter = format!(
+        "[0:v]{suffix},scale={width}:{height}:force_original_aspect_ratio=decrease[fg];color=c=black:s={width}x{height}:r=25[bg];[bg][fg]overlay=x=(W-w)/2:y=(H-h)/2:shortest=1:format=auto,format=yuvj420p"
+    );
+    cmd.arg("-filter_complex").arg(filter);
+    cmd.args(["-frames:v", "1", "-an", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "5", "-"]);
+    crate::hwaccel::apply_low_priority(&mut cmd, crate::hwaccel::low_priority_default());
+    let output = cmd.output().map_err(|e| format!("run ffmpeg: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    if output.stdout.is_empty() {
+        return Err("ffmpeg produced an empty keyed JPEG frame".into());
+    }
+    Ok(output.stdout)
+}
+
 /// Render `inputs` over a black canvas into `out`.
 pub fn render_composite(
     width: u32,

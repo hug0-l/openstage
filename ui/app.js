@@ -785,7 +785,7 @@
 
   function mediaUrl(path) { return '/api/v1/media?path=' + encodeURIComponent(path); }
 
-  /* ---------- live monitor keying (authoritative server-rendered ffmpeg frame) ---------- */
+  /* ---------- live monitor keying (server-streamed MJPEG keyed frames) ---------- */
 
   function monitorKeyingForLayer(layerIndex) {
     if (layerIndex == null || layerIndex < 0) return null;
@@ -794,6 +794,15 @@
     var k = keyingFromInput(inputs[layerIndex]);
     if (k && (k.chroma || k.luma || k.preserveAlpha)) return k;
     return null;
+  }
+
+  function keyedStreamUrl(layerIndex, path, width, height, fps) {
+    return '/api/v1/program/keyed-stream?layer=' + encodeURIComponent(String(layerIndex))
+      + '&path=' + encodeURIComponent(String(path || ''))
+      + '&width=' + encodeURIComponent(String(width || 640))
+      + '&height=' + encodeURIComponent(String(height || 360))
+      + '&fps=' + encodeURIComponent(String(fps || 5))
+      + '&_=' + Date.now();
   }
 
   function keyedFrameUrl(layerIndex, path, timeSecs, width) {
@@ -810,32 +819,16 @@
   function clearMonitorKeying(role, node) {
     var st = mediaState[role];
     if (!st) return;
-    if (st.keyTimer) {
-      window.clearInterval(st.keyTimer);
-      st.keyTimer = 0;
-    }
     st.keyLayer = null;
     st.keyPath = null;
     st.keySig = null;
-    st.lastKeyTime = -1;
     if (st.keyImg) {
       st.keyImg.hidden = true;
+      st.keyImg.removeAttribute('src');
       if (st.keyImg.parentNode) st.keyImg.parentNode.removeChild(st.keyImg);
       st.keyImg = null;
     }
     if (node && node.style) node.style.visibility = '';
-  }
-
-  function refreshServerKeyedFrame(role, force) {
-    var st = mediaState[role];
-    if (!st || !st.keyImg || !st.el || st.keyPath == null || st.keyLayer == null) return;
-    if (st.kind === 'video') {
-      var t = Number(st.el.currentTime) || 0;
-      if (!force && Math.abs(t - st.lastKeyTime) < 0.01) return;
-      st.lastKeyTime = t;
-    }
-    st.keyImg.hidden = false;
-    st.keyImg.src = keyedFrameUrl(st.keyLayer, st.keyPath, st.kind === 'video' ? st.lastKeyTime : null, 640);
   }
 
   function applyMonitorKeying(role, node, kind, keying, path, layerIndex) {
@@ -868,19 +861,8 @@
     st.keyPath = path;
     st.keyImg.hidden = false;
     if (node.style) node.style.visibility = 'hidden';
-    if (kind === 'image') {
-      if (st.keyTimer) {
-        window.clearInterval(st.keyTimer);
-        st.keyTimer = 0;
-      }
-      if (changed) refreshServerKeyedFrame(role, true);
-    } else if (changed || !st.keyTimer) {
-      st.lastKeyTime = -1;
-      refreshServerKeyedFrame(role, true);
-      if (st.keyTimer) window.clearInterval(st.keyTimer);
-      st.keyTimer = window.setInterval(function () {
-        refreshServerKeyedFrame(role, false);
-      }, 700);
+    if (changed) {
+      st.keyImg.src = keyedStreamUrl(layerIndex, path, 640, 360, 5);
     }
   }
 

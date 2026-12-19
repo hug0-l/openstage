@@ -1325,8 +1325,9 @@ fn web_gui_exposes_output_editor_preset_manager_and_keying_panel() {
         "audio_track_map", "stream_delay_ms", "captions_cea608", "add_to_multistream",
         "estimatedMemoryMb", "Filter visible presets", "Filter visible presets",
         "publish-destination", "function onPublishDestination", "/api/v1/publish", "publishStatusText",
-        "function refreshServerKeyedFrame", "function applyMonitorKeying", "function monitorKeyingForLayer",
-        "function clearMonitorKeying", "/api/v1/program/keyed-frame", "keyedFrameUrl",
+        "function applyMonitorKeying", "function monitorKeyingForLayer",
+        "function clearMonitorKeying", "/api/v1/program/keyed-frame", "/api/v1/program/keyed-stream",
+        "function keyedStreamUrl", "function keyedFrameUrl",
         "stage-media-keyed",
     ] {
         assert!(js.contains(hook), "app.js missing hook {hook}");

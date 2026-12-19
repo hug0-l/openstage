@@ -53,6 +53,14 @@ pub struct DestinationEntry {
     pub stream_delay_ms: u32,
     pub captions_cea608: bool,
     pub add_to_multistream: bool,
+    /// Optional encoder selection fields honored by the live publisher.
+    pub encode_prefer: String,
+    pub encode_encoder: Option<String>,
+    pub encode_device: Option<String>,
+    pub encode_force_gpu: bool,
+    pub encode_threads: Option<u32>,
+    pub encode_filter_threads: Option<u32>,
+    pub encode_low_priority: Option<bool>,
     /// Set when a referenced custom preset was deleted from the catalog.
     pub preset_missing: bool,
 }
@@ -81,6 +89,13 @@ impl DestinationEntry {
             stream_delay_ms: 0,
             captions_cea608: false,
             add_to_multistream: true,
+            encode_prefer: "cpu".to_string(),
+            encode_encoder: None,
+            encode_device: None,
+            encode_force_gpu: false,
+            encode_threads: None,
+            encode_filter_threads: None,
+            encode_low_priority: None,
             preset_missing: false,
         }
     }
@@ -225,6 +240,27 @@ impl DestinationEntry {
         if let Some(v) = o.add_to_multistream {
             self.add_to_multistream = v;
         }
+        if let Some(v) = &o.encode_prefer {
+            self.encode_prefer = v.clone();
+        }
+        if let Some(v) = &o.encode_encoder {
+            self.encode_encoder = if v.is_empty() { None } else { Some(v.clone()) };
+        }
+        if let Some(v) = &o.encode_device {
+            self.encode_device = if v.is_empty() { None } else { Some(v.clone()) };
+        }
+        if let Some(v) = o.encode_force_gpu {
+            self.encode_force_gpu = v;
+        }
+        if let Some(v) = o.encode_threads {
+            self.encode_threads = Some(v);
+        }
+        if let Some(v) = o.encode_filter_threads {
+            self.encode_filter_threads = Some(v);
+        }
+        if let Some(v) = o.encode_low_priority {
+            self.encode_low_priority = Some(v);
+        }
     }
 
     pub fn to_json(&self) -> Value {
@@ -247,6 +283,13 @@ impl DestinationEntry {
             "streamDelayMs": self.stream_delay_ms,
             "captionsCea608": self.captions_cea608,
             "addToMultistream": self.add_to_multistream,
+            "encodePrefer": self.encode_prefer,
+            "encodeEncoder": self.encode_encoder,
+            "encodeDevice": self.encode_device,
+            "encodeForceGpu": self.encode_force_gpu,
+            "encodeThreads": self.encode_threads,
+            "encodeFilterThreads": self.encode_filter_threads,
+            "encodeLowPriority": self.encode_low_priority,
             "estimatedMemoryMb": self.estimated_memory_mb(),
             "presetWidth": width,
             "presetHeight": height,
@@ -335,6 +378,13 @@ pub struct DestinationOptions {
     pub stream_delay_ms: Option<u32>,
     pub captions_cea608: Option<bool>,
     pub add_to_multistream: Option<bool>,
+    pub encode_prefer: Option<String>,
+    pub encode_encoder: Option<String>,
+    pub encode_device: Option<String>,
+    pub encode_force_gpu: Option<bool>,
+    pub encode_threads: Option<u32>,
+    pub encode_filter_threads: Option<u32>,
+    pub encode_low_priority: Option<bool>,
 }
 
 fn opt_field<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
@@ -464,6 +514,97 @@ impl DestinationOptions {
             &["add_to_multistream", "addToMultistream", "multistream"],
             "add_to_multistream",
         )?;
+        o.encode_prefer = match opt_text(
+            obj,
+            &["prefer", "encode_prefer", "encodePrefer"],
+            "prefer",
+            80,
+            true,
+        )? {
+            Some(raw) if raw.is_empty() => Some("auto".to_string()),
+            Some(raw) => {
+                let mut tokens: Vec<String> = Vec::new();
+                for part in raw.split(',') {
+                    let t = part.trim().to_ascii_lowercase();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if !matches!(
+                        t.as_str(),
+                        "auto" | "nvidia" | "amd" | "intel" | "microsoft" | "vaapi" | "cpu"
+                    ) {
+                        return Err("'prefer' must be auto, nvidia, amd, intel, microsoft, vaapi or cpu (comma-separated order allowed)".into());
+                    }
+                    if !tokens.contains(&t) {
+                        tokens.push(t);
+                    }
+                }
+                if tokens.is_empty() {
+                    return Err("'prefer' must not be empty".into());
+                }
+                Some(tokens.join(","))
+            }
+            None => None,
+        };
+        o.encode_encoder = match opt_text(
+            obj,
+            &["encoder", "encode_encoder", "encodeEncoder"],
+            "encoder",
+            64,
+            true,
+        )? {
+            Some(raw) if !raw.is_empty() => {
+                if !raw.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                    return Err("'encoder' contains invalid characters".into());
+                }
+                Some(raw)
+            }
+            Some(_) => Some(String::new()),
+            None => None,
+        };
+        o.encode_device = match opt_field(obj, &["device", "gpu", "encode_device", "encodeDevice", "encodeGpu"]) {
+            None => None,
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    Some(String::new())
+                } else if t.len() <= 32
+                    && t.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '/' | '\\')
+                    })
+                {
+                    Some(t.to_string())
+                } else {
+                    return Err("'device' contains invalid characters".into());
+                }
+            }
+            Some(Value::Number(n)) => Some(n.to_string()),
+            Some(_) => return Err("'device' must be a string or integer".into()),
+        };
+        o.encode_force_gpu = opt_bool(
+            obj,
+            &["force_gpu", "encode_force_gpu", "encodeForceGpu"],
+            "force_gpu",
+        )?;
+        o.encode_threads = opt_uint(
+            obj,
+            &["threads", "encode_threads", "encodeThreads"],
+            "threads",
+            1,
+            256,
+        )?;
+        o.encode_filter_threads = opt_uint(
+            obj,
+            &["filter_threads", "encode_filter_threads", "encodeFilterThreads"],
+            "filter_threads",
+            1,
+            256,
+        )?;
+        o.encode_low_priority = opt_bool(
+            obj,
+            &["low_priority", "encode_low_priority", "encodeLowPriority"],
+            "low_priority",
+        )?;
         Ok(o)
     }
 
@@ -482,6 +623,13 @@ impl DestinationOptions {
             && self.stream_delay_ms.is_none()
             && self.captions_cea608.is_none()
             && self.add_to_multistream.is_none()
+            && self.encode_prefer.is_none()
+            && self.encode_encoder.is_none()
+            && self.encode_device.is_none()
+            && self.encode_force_gpu.is_none()
+            && self.encode_threads.is_none()
+            && self.encode_filter_threads.is_none()
+            && self.encode_low_priority.is_none()
     }
 }
 
