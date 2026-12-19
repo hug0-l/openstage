@@ -1,8 +1,17 @@
 //! URL-scheme dispatch (cleanroom-spec decision WC-Q-10):
 //! `openstage://<command>[?key=value&...]` strips the prefix and dispatches the command
 //! name to the command registry; `openstage-license://...` is routed to the licence UI.
+//! Compatibility aliases: the documented original schemes `wirecast://<command>` and
+//! `wirecast-license://...` are accepted with identical semantics (the original also
+//! concatenates `<payload>` into `cmd_install_license_<payload>` for license URIs).
 //! Unknown schemes/commands are ignored without crashing.
 use crate::CommandRegistry;
+
+/// Own scheme first, then the documented compatibility scheme.
+const COMMAND_SCHEMES: [&str; 2] = ["openstage://", "wirecast://"];
+const LICENSE_SCHEMES: [&str; 2] = ["openstage-license://", "wirecast-license://"];
+/// Prefix used by the original host for `wirecast-license://<payload>`.
+pub const LICENSE_COMMAND_PREFIX: &str = "cmd_install_license_";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UriAction {
@@ -51,26 +60,76 @@ pub fn parse_query(query: &str) -> Vec<(String, String)> {
 /// name itself is taken verbatim (registry lookup is case-sensitive).
 pub fn parse_uri(uri: &str) -> UriAction {
     let s = uri.trim();
-    if starts_with_ignore_case(s, "openstage://") {
-        let rest = &s["openstage://".len()..];
-        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
-        let command = path.split('/').next().unwrap_or("").trim();
-        if command.is_empty() {
-            return UriAction::Unknown;
+    for prefix in COMMAND_SCHEMES {
+        if starts_with_ignore_case(s, prefix) {
+            let rest = &s[prefix.len()..];
+            let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+            let command = path.split('/').next().unwrap_or("").trim();
+            if command.is_empty() {
+                return UriAction::Unknown;
+            }
+            return UriAction::Command { command: command.to_string(), params: parse_query(query) };
         }
-        UriAction::Command { command: command.to_string(), params: parse_query(query) }
-    } else if starts_with_ignore_case(s, "openstage-license://") {
-        UriAction::License
-    } else {
-        UriAction::Unknown
     }
+    for prefix in LICENSE_SCHEMES {
+        if starts_with_ignore_case(s, prefix) {
+            return UriAction::License;
+        }
+    }
+    UriAction::Unknown
+}
+
+/// `wirecast-license://<payload>` is concatenated to `cmd_install_license_<payload>` by
+/// the original; return that command name when a licence URI carries a payload.
+pub fn license_command(uri: &str) -> Option<String> {
+    let s = uri.trim();
+    for prefix in LICENSE_SCHEMES {
+        if starts_with_ignore_case(s, prefix) {
+            let rest = s[prefix.len()..].trim();
+            if !rest.is_empty() {
+                return Some(format!("{LICENSE_COMMAND_PREFIX}{rest}"));
+            }
+            return None;
+        }
+    }
+    None
 }
 
 /// Strip + dispatch a URI to the command registry.  Returns true only if a registered
 /// command ran.  Unknown URIs return false (logged, never a crash).
+/// Licence URIs with a payload first try `cmd_install_license_<payload>`, then fall back
+/// to the registered `License` path (returns false if neither is handled).
 pub fn dispatch(registry: &mut CommandRegistry, uri: &str) -> bool {
     match parse_uri(uri) {
         UriAction::Command { command, .. } => registry.trigger(&command),
-        _ => false,
+        UriAction::License => match license_command(uri) {
+            Some(cmd) => registry.trigger(&cmd),
+            None => false,
+        },
+        UriAction::Unknown => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wirecast_scheme_aliases_and_license_payload() {
+        assert_eq!(
+            parse_uri("wirecast://cmd_switch_go"),
+            UriAction::Command { command: "cmd_switch_go".into(), params: vec![] }
+        );
+        assert_eq!(parse_uri("wirecast-license://abc123"), UriAction::License);
+        assert_eq!(
+            license_command("wirecast-license://abc123").as_deref(),
+            Some("cmd_install_license_abc123")
+        );
+        assert_eq!(
+            license_command("openstage-license://SER-1").as_deref(),
+            Some("cmd_install_license_SER-1")
+        );
+        assert_eq!(license_command("wirecast-license://"), None);
+        assert_eq!(license_command("http://x"), None);
     }
 }
