@@ -19,7 +19,7 @@ running (no static evidence possible) are marked **Lab-only** and excluded from 
 | WC-Q-06 | Widget SDK host bridge | Decided | OpenStage defines its own JS bridge (`window.openstage` settings/applicationInfo/listings/stats), modelled on the observed function names in `widget.js`/`settings.js`. |
 | WC-Q-07 | `page_msd` / `page_advanced` enums, destination dialog semantics | Decided | Controls from `wirecast-prefs-titles.tsv` are implemented with documented defaults; destination dialog fields are OpenStage-owned |
 | WC-Q-08 | command name → handler registration list | Closed (mechanism) / Decided (list) | Mechanism verified: FNV-1a-64 open-addressed hash table in `eva.dll` (`eGlass::CallHandlerForCommand`); OpenStage registers the 172 menu commands (`wirecast-menus.tsv`) into an equivalent name→handler registry. |
-| WC-Q-10 | `wirecast://<rest>` grammar | Decided | Dispatch `wirecast://<command>[?params]` to the command registry; unknown → logged, no crash. (Matches observed scheme+strip+dispatch pattern; exact original `<rest>` grammar not decoded.) |
+| WC-Q-10 | `wirecast://<rest>` grammar | Decided (updated 2026-12-19) | Dispatch both the compatibility scheme `wirecast://<command>[?params]` and own `openstage://<command>[?params]` to the command registry; `wirecast-license://<payload>` / `openstage-license://<payload>` map to `cmd_install_license_<payload>` (falls back to licence UI when payload empty); unknown is logged, no crash. |
 | new | transitions/stinger timeline, virtual sets `.pne`/`.lws`, filters/DSP, multistream relay, crash-recovery file, updater | Decided | Own documented formats/algorithms; visual/DSP parity is by black-box tolerance only. `.CUBE` loading follows Adobe Cube LUT spec. |
 | new | embedded vendor licence/activation crypto | Out of scope | OpenStage uses its own licence file format & states (demo/expired/licensed) per spec §10. |
 
@@ -134,3 +134,6 @@ yet close any `LS-Q`/`LV-Q` row above; the specs (`40-*`/`50-*`) remain the owne
   ITapeStitch + managers), 9 outbound HTTP calls to Source :15000; no Kestrel/REST servers in the
   nupkg (18000/15000 servers remain outside) (capture-api-routes.tsv, capture-dto-fields.tsv,
   capture-model-types.tsv, capture-api-schemas.md).
+- Config defaults (R-Live, 2026-12-19): 512 Live Stream + 479 Live Source default entries
+  (ports/thresholds/toggles/paths/templates/constants) recovered from IL into
+  livestream-config-defaults.{tsv,md} and livesource-config-defaults.{tsv,md}.
