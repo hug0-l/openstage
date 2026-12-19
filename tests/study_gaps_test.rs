@@ -683,3 +683,632 @@ fn web_gui_exposes_program_stinger_multistream_and_meter_controls() {
     assert!(!js.to_ascii_lowercase().contains("licen"));
     assert!(!html.to_ascii_lowercase().contains("licen"));
 }
+
+#[test]
+fn destination_metadata_editor_remove_and_add_modal_api() {
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+
+    // Legacy destination add remains compatible and gains default metadata.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "add-destination", "destination": "rtmp://studio/legacy"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["destination"], "rtmp://studio/legacy");
+    let legacy = &v["outputs"]["destinationEntries"][0];
+    assert_eq!(legacy["encodingPreset"], "h264-1080p30-6000");
+    assert_eq!(legacy["audioTrack"], "mix");
+    assert_eq!(legacy["audioTrackMap"], "auto");
+    assert_eq!(legacy["bitrateKbps"], 6000);
+    assert_eq!(legacy["addToMultistream"], true);
+    assert_eq!(legacy["captionsCea608"], false);
+    assert!(legacy["estimatedMemoryMb"].as_u64().unwrap() > 0);
+
+    // Add with full metadata (modal-style request).
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "add-destination",
+            "destination": "rtmp://studio/primary",
+            "name": "Primary",
+            "encoding_preset": "h264-720p30-3000",
+            "audio_track": "track:2",
+            "audio_track_map": "1:0,2:1",
+            "bitrate_kbps": 3200,
+            "location": "D:/out/main",
+            "stream_delay_ms": 1500,
+            "captions_cea608": true,
+            "add_to_multistream": false
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["destination"], "rtmp://studio/primary");
+    let entry = &v["outputs"]["destinationEntries"][1];
+    assert_eq!(entry["name"], "Primary");
+    assert_eq!(entry["displayName"], "Primary");
+    assert_eq!(entry["encodingPreset"], "h264-720p30-3000");
+    assert_eq!(entry["encodingPresetName"], "720p30 3 Mbps (H.264/AAC)");
+    assert_eq!(entry["outputFormat"], "flv");
+    assert_eq!(entry["audioTrack"], "track:2");
+    assert_eq!(entry["audioTrackMap"], "1:0,2:1");
+    assert_eq!(entry["bitrateKbps"], 3200);
+    assert_eq!(entry["location"], "D:/out/main");
+    assert_eq!(entry["streamDelayMs"], 1500);
+    assert_eq!(entry["captionsCea608"], true);
+    assert_eq!(entry["addToMultistream"], false);
+    assert_eq!(entry["presetWidth"], 1280);
+    assert_eq!(entry["presetHeight"], 720);
+    assert_eq!(entry["presetFps"], 30);
+    let warnings = entry["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("Stream delay of 1500 ms")));
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("CEA-608/708")));
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("No separate stream key")));
+
+    // /api/v1/state/outputs exposes the same metadata records.
+    let (st, outs) = get(&mut state, "/api/v1/state/outputs");
+    assert_eq!(st, 200);
+    assert_eq!(outs["destinationEntries"][1]["name"], "Primary");
+    assert_eq!(outs["destinationEntries"][1]["estimatedMemoryMb"], entry["estimatedMemoryMb"]);
+    assert_eq!(outs["destinations"], json!(["rtmp://studio/legacy", "rtmp://studio/primary"]));
+
+    // Separate target + key with metadata.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "add-destination",
+            "target": "rtmp://studio/live",
+            "stream_key": "secret-key",
+            "protocol": "rtmp",
+            "name": "Backup",
+            "encoding_preset": "recording-1080p30-12000"
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["destination"], "rtmp://studio/live/secret-key");
+    let backup = &v["outputs"]["destinationEntries"][2];
+    assert_eq!(backup["target"], "rtmp://studio/live");
+    assert_eq!(backup["streamKey"], "secret-key");
+    assert_eq!(backup["name"], "Backup");
+    assert_eq!(backup["bitrateKbps"], 12000);
+    assert_eq!(backup["outputFormat"], "mp4");
+    assert_eq!(backup["addToMultistream"], true);
+    assert_eq!(backup["warnings"].as_array().unwrap().len(), 0);
+
+    // Update metadata; explicit bitrate wins over the preset default.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "update-destination",
+            "destination": "rtmp://studio/primary",
+            "name": "Renamed",
+            "encoding_preset": "h264-480p30-1500",
+            "audio_track": "mix",
+            "audio_track_map": "auto",
+            "bitrate_kbps": 2000,
+            "location": "",
+            "stream_delay_ms": 0,
+            "captions_cea608": false,
+            "add_to_multistream": true
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["destination"], "rtmp://studio/primary");
+    assert_eq!(v["destinationEntry"]["name"], "Renamed");
+    assert_eq!(v["destinationEntry"]["encodingPreset"], "h264-480p30-1500");
+    assert_eq!(v["destinationEntry"]["encodingPresetName"], "480p30 1.5 Mbps (H.264/AAC)");
+    assert_eq!(v["destinationEntry"]["outputFormat"], "flv");
+    assert_eq!(v["destinationEntry"]["bitrateKbps"], 2000);
+    assert_eq!(v["destinationEntry"]["audioTrack"], "mix");
+    assert_eq!(v["destinationEntry"]["audioTrackMap"], "auto");
+    assert_eq!(v["destinationEntry"]["audioTrackMap"], "auto");
+    assert_eq!(v["destinationEntry"]["streamDelayMs"], 0);
+    assert_eq!(v["destinationEntry"]["captionsCea608"], false);
+    assert_eq!(v["destinationEntry"]["addToMultistream"], true);
+    assert_eq!(v["destinationEntry"]["presetWidth"], 854);
+    let renamed_warnings = v["destinationEntry"]["warnings"].as_array().unwrap();
+    assert_eq!(renamed_warnings.len(), 1);
+    assert!(renamed_warnings[0].as_str().unwrap().contains("No separate stream key"));
+
+    // Preset-only update adopts the preset's default bitrate.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "update-destination", "destination": "rtmp://studio/primary", "encoding_preset": "h264-1080p30-4500"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["destinationEntry"]["bitrateKbps"], 4500);
+    assert_eq!(v["destinationEntry"]["presetWidth"], 1920);
+    assert_eq!(v["destinationEntry"]["presetHeight"], 1080);
+
+    // Validation failures.
+    for (body, wanted) in [
+        (json!({"action": "update-destination", "destination": "rtmp://nope", "name": "x"}), 404),
+        (json!({"action": "update-destination", "destination": "rtmp://studio/primary"}), 400),
+        (json!({"action": "update-destination", "destination": "rtmp://studio/primary", "audio_track": "track:99"}), 400),
+        (json!({"action": "update-destination", "destination": "rtmp://studio/primary", "audio_track_map": "bad"}), 400),
+        (json!({"action": "update-destination", "destination": "rtmp://studio/primary", "audio_track_map": "1:99"}), 400),
+        (json!({"action": "update-destination", "destination": "rtmp://studio/primary", "stream_delay_ms": 700000}), 400),
+        (json!({"action": "update-destination", "destination": "rtmp://studio/primary", "bitrate_kbps": 10}), 400),
+        (json!({"action": "update-destination", "destination": "rtmp://studio/primary", "captions_cea608": "yes"}), 400),
+        (json!({"action": "update-destination", "destination": "rtmp://studio/primary", "add_to_multistream": 1}), 400),
+        (json!({"action": "update-destination", "destination": "rtmp://studio/primary", "encoding_preset": "no-such-preset"}), 400),
+        (json!({"action": "update-destination", "destination": "rtmp://studio/primary", "location": 7}), 400),
+        (json!({"action": "remove-destination", "destination": "rtmp://nope"}), 404),
+        (json!({"action": "remove-destination"}), 400),
+    ] {
+        let (st, v) = post(&mut state, "/api/v1/actions/output", body.clone());
+        assert_eq!(st, wanted, "body {body} -> {v}");
+        assert!(v["error"].is_string(), "{v}");
+    }
+
+    // Removing the active broadcast destination stops the broadcast.
+    let (st, _) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "start-broadcast", "destination": "rtmp://studio/primary"}),
+    );
+    assert_eq!(st, 200);
+    let (_st, outs) = get(&mut state, "/api/v1/state/outputs");
+    assert_eq!(outs["broadcast"], true);
+    assert_eq!(outs["activeDestination"], "rtmp://studio/primary");
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "remove-destination", "destination": "rtmp://studio/primary"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["removed"], true);
+    assert_eq!(v["outputs"]["broadcast"], false);
+    assert_eq!(v["outputs"]["activeDestination"], Value::Null);
+    assert_eq!(v["outputs"]["destinations"], json!(["rtmp://studio/legacy", "rtmp://studio/live/secret-key"]));
+    assert_eq!(v["outputs"]["destinationEntries"].as_array().unwrap().len(), 2);
+    let (st, _) = get(&mut state, "/api/v1/state/outputs");
+    assert_eq!(st, 200);
+    let _ = outs;
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "start-broadcast", "destination": "rtmp://studio/primary"}),
+    );
+    assert_eq!(st, 409, "{v}");
+
+    // Remove the remaining destinations; entries stay in sync.
+    for dest in ["rtmp://studio/legacy", "rtmp://studio/live/secret-key"] {
+        let (st, v) = post(
+            &mut state,
+            "/api/v1/actions/output",
+            json!({"action": "remove-destination", "destination": dest}),
+        );
+        assert_eq!(st, 200, "{v}");
+    }
+    let (_, outs) = get(&mut state, "/api/v1/state/outputs");
+    assert_eq!(outs["destinations"], json!([]));
+    assert_eq!(outs["destinationEntries"], json!([]));
+}
+
+#[test]
+fn encoder_presets_endpoint_manage_and_destination_sync() {
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, cat) = get(&mut state, "/api/v1/encoder-presets");
+    assert_eq!(st, 200, "{cat}");
+    let builtin_count = cat["builtinCount"].as_u64().unwrap();
+    assert!(builtin_count >= 10, "{cat}");
+    assert_eq!(cat["customCount"], 0);
+    assert_eq!(cat["selected"], "h264-1080p30-6000");
+    assert_eq!(cat["count"].as_u64().unwrap(), builtin_count);
+    assert!(cat["presets"].as_array().unwrap().iter().all(|p| p["builtin"] == true));
+    let p0 = &cat["presets"][0];
+    for key in ["id", "name", "group", "format", "videoCodec", "width", "height", "fps", "bitrateKbps", "audioCodec", "audioBitrateKbps", "audioSampleRate", "audioChannels", "estimatedMemoryMb"] {
+        assert!(!p0[key].is_null(), "preset missing {key}: {p0}");
+    }
+    assert_eq!(p0["id"], "h264-1080p30-6000");
+    assert_eq!(p0["width"], 1920);
+    assert_eq!(p0["height"], 1080);
+    assert_eq!(p0["bitrateKbps"], 6000);
+
+    // select built-in / errors
+    let (st, v) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "select", "id": "h264-720p30-3000"}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["selected"], "h264-720p30-3000");
+    assert_eq!(v["preset"]["id"], "h264-720p30-3000");
+    let (st, _) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "select", "id": "missing"}));
+    assert_eq!(st, 404);
+    let (st, _) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "select"}));
+    assert_eq!(st, 400);
+
+    // API method and error handling
+    let (st, _) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "explode"}));
+    assert_eq!(st, 400);
+    assert_eq!(state.handle_request("POST", "/api/v1/encoder-presets", b"{bad").status, 400);
+    assert_eq!(state.handle_request("POST", "/api/v1/encoder-presets", b"[]").status, 400);
+    assert_eq!(state.handle_request("DELETE", "/api/v1/encoder-presets", b"{}").status, 405);
+
+    // save custom preset
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/encoder-presets",
+        json!({
+            "action": "save",
+            "base": "h264-1080p30-6000",
+            "name": "My 1080p HEVC",
+            "group": "Custom",
+            "format": "mp4",
+            "video_codec": "hevc",
+            "width": 1920, "height": 1080, "fps": 30,
+            "bitrate_kbps": 8500,
+            "audio_codec": "aac", "audio_bitrate_kbps": 192,
+            "audio_sample_rate": 48000, "audio_channels": 2,
+            "notes": "user preset"
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["action"], "save");
+    assert_eq!(v["preset"]["id"], "custom-1");
+    assert_eq!(v["preset"]["builtin"], false);
+    assert_eq!(v["preset"]["videoCodec"], "hevc");
+    assert_eq!(v["preset"]["bitrateKbps"], 8500);
+    assert_eq!(v["preset"]["format"], "mp4");
+    assert_eq!(v["customCount"], 1);
+    assert_eq!(v["count"].as_u64().unwrap(), builtin_count + 1);
+    assert_eq!(v["selected"], "h264-720p30-3000");
+
+    // validation failures
+    for bad in [
+        json!({"action": "save"}),
+        json!({"action": "save", "name": ""}),
+        json!({"action": "save", "name": "x", "format": "avi"}),
+        json!({"action": "save", "name": "x", "video_codec": "mpeg2"}),
+        json!({"action": "save", "name": "x", "fps": 900}),
+        json!({"action": "save", "name": "x", "bitrate_kbps": 1}),
+        json!({"action": "save", "name": "x", "width": 100, "height": 0}),
+        json!({"action": "save", "name": "x", "audio_channels": 20}),
+        json!({"action": "save", "id": "h264-1080p30-6000", "name": "edit builtin"}),
+        json!({"action": "save", "base": "nope", "name": "x"}),
+        json!({"action": "save", "name": "x", "audio_codec": "aac", "audio_bitrate_kbps": 8}),
+    ] {
+        let (st, v) = post(&mut state, "/api/v1/encoder-presets", bad.clone());
+        assert_eq!(st, 400, "body {bad} -> {v}");
+        assert!(v["error"].is_string());
+    }
+
+    // destination using the custom preset gets its snapshot + default bitrate
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "add-destination",
+            "destination": "rtmp://studio/custom",
+            "encoding_preset": "custom-1",
+            "audio_track": "track:1"
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    let entry = &v["outputs"]["destinationEntries"][0];
+    assert_eq!(entry["encodingPreset"], "custom-1");
+    assert_eq!(entry["encodingPresetName"], "My 1080p HEVC");
+    assert_eq!(entry["outputFormat"], "mp4");
+    assert_eq!(entry["presetWidth"], 1920);
+    assert_eq!(entry["presetHeight"], 1080);
+    assert_eq!(entry["presetFps"], 30);
+    assert_eq!(entry["bitrateKbps"], 8500);
+    assert_eq!(entry["audioTrack"], "track:1");
+
+    // updating the custom preset syncs destination snapshot fields
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/encoder-presets",
+        json!({"action": "save", "id": "custom-1", "name": "My 1080p HEVC v2", "bitrate_kbps": 9500}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["preset"]["name"], "My 1080p HEVC v2");
+    assert_eq!(v["preset"]["bitrateKbps"], 9500);
+    assert_eq!(v["count"].as_u64().unwrap(), builtin_count + 1);
+    let synced = &v["outputs"]["destinationEntries"][0];
+    assert_eq!(synced["encodingPresetName"], "My 1080p HEVC v2");
+    assert_eq!(synced["bitrateKbps"], 8500, "destination bitrate stays per-destination");
+
+    // built-in delete rejected, unknown delete 404, custom delete marks destinations
+    let (st, v) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "delete", "id": "h264-1080p30-6000"}));
+    assert_eq!(st, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("built-in"));
+    let (st, _) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "delete", "id": "missing"}));
+    assert_eq!(st, 404);
+    let (st, _) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "select", "id": "custom-1"}));
+    assert_eq!(st, 200);
+    let (st, v) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "delete", "id": "custom-1"}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["selected"], "h264-1080p30-6000");
+    assert_eq!(v["customCount"], 0);
+    assert_eq!(v["action"], "delete");
+    let entry = &v["outputs"]["destinationEntries"][0];
+    assert_eq!(entry["encodingPreset"], "custom-1");
+    assert_eq!(entry["encodingPresetName"], "My 1080p HEVC v2");
+    assert!(entry["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("no longer in the catalog")));
+    // list action through POST returns the state too
+    let (st, v) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "list"}));
+    assert_eq!(st, 200);
+    assert_eq!(v["action"], "list");
+    assert_eq!(v["customCount"], 0);
+}
+
+#[test]
+fn encoder_presets_persist_with_settings_path() {
+    let dir = tmp_dir("preset_persist");
+    let settings_path = dir.join("settings.json");
+    let mut state = ServerState::with_settings_path(&Settings::default(), ServerConfig::default(), Some(settings_path.clone()));
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/encoder-presets",
+        json!({"action": "save", "name": "Persisted preset", "format": "mkv", "video_codec": "av1", "bitrate_kbps": 5000}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let saved_id = v["preset"]["id"].as_str().unwrap().to_string();
+    let (st, _) = post(&mut state, "/api/v1/encoder-presets", json!({"action": "select", "id": saved_id}));
+    assert_eq!(st, 200);
+    assert!(dir.join("encoder-presets.json").is_file());
+    let reloaded = ServerState::with_settings_path(&Settings::default(), ServerConfig::default(), Some(settings_path));
+    let (st, cat) = {
+        let mut s = reloaded;
+        get(&mut s, "/api/v1/encoder-presets")
+    };
+    assert_eq!(st, 200, "{cat}");
+    assert_eq!(cat["customCount"], 1);
+    assert_eq!(cat["selected"], saved_id);
+    assert_eq!(cat["presets"].as_array().unwrap().last().unwrap()["name"], "Persisted preset");
+    assert_eq!(cat["presets"].as_array().unwrap().last().unwrap()["videoCodec"], "av1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn keying_panel_action_persists_in_program_config_and_renders() {
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "configure-program",
+            "inputs": [
+                {"path": "C:/media/green.png", "x": 0, "y": 0, "width": 640, "height": 360},
+                {"path": "C:/media/logo.png", "x": 10, "y": 10}
+            ],
+            "width": 320, "height": 180, "fps": 25, "duration_secs": 0.5
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["program"]["inputs"].as_array().unwrap().len(), 2);
+
+    // Configure chroma key on layer 0.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "configure-keying",
+            "layer": 0,
+            "chroma_key": {"color": "#00FF00", "similarity": 0.32, "blend": 0.12, "despill": true},
+            "luma_key": false,
+            "preserve_alpha": false
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["action"], "configure-keying");
+    assert_eq!(v["layer"], 0);
+    let layer0 = &v["program"]["inputs"][0];
+    assert_eq!(layer0["keying"]["chroma"]["color"], "0x00FF00");
+    assert_eq!(layer0["keying"]["chroma"]["similarity"], 0.32);
+    assert_eq!(layer0["keying"]["chroma"]["blend"], 0.12);
+    assert_eq!(layer0["keying"]["chroma"]["despill"], true);
+    assert_eq!(layer0["keying"]["luma"], Value::Null);
+    assert_eq!(layer0["chroma_key"], true);
+    assert_eq!(layer0["key_color"], "0x00FF00");
+    assert_eq!(layer0["key_similarity"], 0.32);
+    assert_eq!(layer0["key_blend"], 0.12);
+    assert_eq!(layer0["key_despill"], true);
+    assert_eq!(v["program"]["inputs"][1].get("keying"), None);
+
+    // Luma + alpha on layer 1.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "configure-keying",
+            "layer": 1,
+            "chroma_key": false,
+            "luma_key": {"threshold": 0.2, "tolerance": 0.15, "softness": 0.05},
+            "preserve_alpha": true
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    let layer1 = &v["program"]["inputs"][1];
+    assert_eq!(layer1["keying"]["luma"]["threshold"], 0.2);
+    assert_eq!(layer1["keying"]["luma"]["tolerance"], 0.15);
+    assert_eq!(layer1["keying"]["luma"]["softness"], 0.05);
+    assert_eq!(layer1["keying"]["preserveAlpha"], true);
+    assert_eq!(layer1["luma_key"]["threshold"], 0.2);
+    assert_eq!(layer1["preserve_alpha"], true);
+
+    // Append a new layer through the keying panel action.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "configure-keying", "layer": 2, "path": "C:/media/new.png", "chroma_key": "blue", "x": 5, "y": 6}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["program"]["inputs"].as_array().unwrap().len(), 3);
+    let layer2 = &v["program"]["inputs"][2];
+    assert_eq!(layer2["path"], "C:/media/new.png");
+    assert_eq!(layer2["x"], 5);
+    assert_eq!(layer2["y"], 6);
+    assert_eq!(layer2["keying"]["chroma"]["color"], "blue");
+
+    // GET /api/v1/program reflects the persisted config.
+    let (st, prog) = get(&mut state, "/api/v1/program");
+    assert_eq!(st, 200);
+    assert_eq!(prog["config"]["inputs"][0]["keying"]["chroma"]["color"], "0x00FF00");
+    assert_eq!(prog["config"]["inputs"][1]["keying"]["preserveAlpha"], true);
+    assert_eq!(prog["config"]["inputs"][2]["keying"]["chroma"]["color"], "blue");
+
+    // Clear keying on layer 0: all disabled -> no keying object.
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({"action": "configure-keying", "layer": 0, "chroma_key": false, "luma_key": false, "preserve_alpha": false}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["program"]["inputs"][0].get("keying"), None);
+    assert_eq!(v["program"]["inputs"][0].get("chroma_key"), None);
+
+    // validation errors
+    for bad in [
+        json!({"action": "configure-keying"}),
+        json!({"action": "configure-keying", "layer": "zero"}),
+        json!({"action": "configure-keying", "layer": -1}),
+        json!({"action": "configure-keying", "layer": 9}),
+        json!({"action": "configure-keying", "layer": 3}),
+        json!({"action": "configure-keying", "layer": 0, "chroma_key": {"color": "bad color!"}}),
+        json!({"action": "configure-keying", "layer": 0, "chroma_key": {"similarity": 2.0}}),
+        json!({"action": "configure-keying", "layer": 0, "chroma_key": "green", "key_similarity": 1.5}),
+        json!({"action": "configure-keying", "layer": 0, "luma_key": {"threshold": "x"}}),
+        json!({"action": "configure-keying", "layer": 0, "preserve_alpha": "yes"}),
+        json!({"action": "configure-keying", "layer": 0, "key_color": 7}),
+        json!({"action": "configure-keying", "layer": 3, "chroma_key": "green"}),
+        json!({"action": "configure-keying", "layer": 1, "chroma_key": {"color": "green"}, "luma_key": {"softness": -0.1}}),
+    ] {
+        let (st, v) = post(&mut state, "/api/v1/actions/output", bad.clone());
+        assert_eq!(st, 400, "body {bad} -> {v}");
+        assert!(v["error"].is_string(), "{v}");
+    }
+
+    if !ffmpeg_available() {
+        return;
+    }
+    // Real render: configure a green-screen PNG with a red box and key it via
+    // the panel action, then render through /api/v1/program/render using the
+    // persisted config inputs.
+    let dir = tmp_dir("keying_panel_render");
+    let key_png = dir.join("green_redbox.png");
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x00FF00:s=160x90"])
+        .args(["-vf", "drawbox=x=40:y=20:w=40:h=40:color=red:t=fill", "-frames:v", "1"])
+        .arg(&key_png)
+        .status()
+        .expect("ffmpeg available");
+    assert!(status.success());
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "configure-program",
+            "inputs": [{"path": key_png.to_string_lossy(), "x": 0, "y": 0, "width": 160, "height": 90}],
+            "width": 160, "height": 90, "fps": 25, "duration_secs": 0.4
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = post(
+        &mut state,
+        "/api/v1/actions/output",
+        json!({
+            "action": "configure-keying",
+            "layer": 0,
+            "chroma_key": {"color": "green", "similarity": 0.35, "blend": 0.1, "despill": true}
+        }),
+    );
+    assert_eq!(st, 200, "{v}");
+    let inputs = v["program"]["inputs"].clone();
+    let out = dir.join("keyed_panel.mp4");
+    let (st, report) = post(
+        &mut state,
+        "/api/v1/program/render",
+        json!({
+            "inputs": inputs,
+            "width": 160, "height": 90, "fps": 25, "duration_secs": 0.4,
+            "out": out.to_string_lossy()
+        }),
+    );
+    assert_eq!(st, 200, "{report}");
+    assert_eq!(report["ok"], true);
+    assert!(out.is_file());
+    let raw = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-ss", "0.1", "-i"])
+        .arg(&out)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        .output()
+        .unwrap();
+    assert!(raw.status.success());
+    let px = |x: usize, y: usize| -> (u8, u8, u8) {
+        let o = (y * 160 + x) * 3;
+        (raw.stdout[o], raw.stdout[o + 1], raw.stdout[o + 2])
+    };
+    let bg = px(10, 10);
+    assert!(bg.0 < 45 && bg.1 < 45 && bg.2 < 45, "green screen keyed out, got {bg:?}");
+    let box_px = px(60, 40);
+    assert!(box_px.0 > 140 && box_px.1 < 130, "red box remains, got {box_px:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn web_gui_exposes_output_editor_preset_manager_and_keying_panel() {
+    let mut state = ServerState::new(&Settings::default(), ServerConfig::default());
+    let html = state.handle_request("GET", "/", &[]).text();
+    let js = state.handle_request("GET", "/ui/app.js", &[]).text();
+    for id in [
+        "output-settings-dialog", "output-add-focus", "open-add-destination", "open-encoder-presets",
+        "dest-edit-form", "dest-edit-name", "dest-edit-preset", "dest-edit-format", "dest-edit-audio-track",
+        "dest-edit-audio-map", "dest-edit-bitrate", "dest-edit-location", "dest-edit-delay", "dest-edit-memory",
+        "dest-edit-captions", "dest-edit-multistream", "dest-edit-warnings", "dest-edit-save", "dest-edit-remove",
+        "dest-edit-manage-presets",
+        "add-destination-dialog", "add-destination-form", "add-dest-name", "add-dest-target", "add-dest-key",
+        "add-dest-protocol", "add-dest-preset", "add-dest-audio-track", "add-dest-audio-map", "add-dest-bitrate",
+        "add-dest-location", "add-dest-delay", "add-dest-captions", "add-dest-multistream", "add-dest-submit",
+        "encoder-presets-dialog", "preset-filter-input", "preset-list", "preset-selected-label", "preset-count-label",
+        "preset-form", "preset-id", "preset-name", "preset-group", "preset-format", "preset-video-codec",
+        "preset-width", "preset-height", "preset-fps", "preset-bitrate", "preset-audio-codec",
+        "preset-audio-bitrate", "preset-sample-rate", "preset-channels", "preset-notes",
+        "preset-save-btn", "preset-save-as-btn", "preset-use-btn", "preset-delete-btn", "preset-help",
+        "keying-dialog", "keying-layer-select", "keying-new-path", "keying-chroma-enabled", "keying-chroma-color",
+        "keying-chroma-similarity", "keying-chroma-similarity-num", "keying-chroma-blend", "keying-chroma-blend-num",
+        "keying-chroma-despill", "keying-luma-enabled", "keying-luma-threshold", "keying-luma-threshold-num",
+        "keying-luma-tolerance", "keying-luma-tolerance-num", "keying-luma-softness", "keying-luma-softness-num",
+        "keying-alpha-preserve", "keying-summary", "keying-render-out", "keying-save-btn", "keying-clear-btn",
+        "keying-render-btn", "keying-result", "insp-open-keying", "studio-open-keying-btn", "studio-keying-summary",
+    ] {
+        assert!(html.contains(&format!("id=\"{id}\"")), "index.html missing control {id}");
+    }
+    for hook in [
+        "function renderDestinationEditor", "function onUpdateDestination", "function onRemoveDestination",
+        "function renderAddDestinationDialog", "function onAddDestinationSubmit",
+        "function renderEncoderPresetsDialog", "function renderPresetList", "function fillPresetEditor",
+        "function savePresetForm", "function onPresetUse", "function onPresetDelete",
+        "function renderKeyingDialog", "function keyingFromInput", "function keyingSummaryText",
+        "function saveKeying", "function onKeyingRenderPreview", "function onKeyingClearClick",
+        "update-destination", "remove-destination", "configure-keying", "/api/v1/encoder-presets",
+        "configure-keying", "chroma_key", "luma_key", "preserve_alpha", "encoding_preset",
+        "audio_track_map", "stream_delay_ms", "captions_cea608", "add_to_multistream",
+        "estimatedMemoryMb", "Filter visible presets", "Filter visible presets",
+    ] {
+        assert!(js.contains(hook), "app.js missing hook {hook}");
+    }
+    assert!(html.contains("id=\"ui-language\"") && html.contains("value=\"zh-Hant\""));
+    assert!(js.contains("I18N_ZH_HANT"));
+    for dict_entry in [
+        "'Filter visible presets': '篩選可見預設集'",
+        "'Save keying': '儲存去背設定'",
+        "'Remove destination': '移除目的地'",
+        "'Encoder Presets': '編碼器預設集'",
+        "'Add Destination': '新增目的地'",
+        "'Audio track map': '音訊軌對應'",
+        "'Enable chroma key': '啟用色鍵去背'",
+        "'Preset name': '預設集名稱'",
+    ] {
+        assert!(js.contains(dict_entry), "app.js missing zh-Hant dictionary entry {dict_entry}");
+    }
+    for (name, text) in [("index.html", html.as_str()), ("app.js", js.as_str())] {
+        let lower = text.to_ascii_lowercase();
+        assert!(!lower.contains("http://"), "{name} must not contain external URLs");
+        assert!(!lower.contains("https://"), "{name} must not contain external URLs");
+        assert!(!lower.contains("licen"), "{name} must not contain product licensing UI");
+    }
+}

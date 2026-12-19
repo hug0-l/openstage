@@ -4,7 +4,7 @@
 //!
 //! All methods are deterministic: no clocks are read here. Recording history
 //! takes explicit `time_ms` values from the caller.
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 /// One record-to-disk run. `stopped_ms` is `None` while the recording is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,24 +29,459 @@ pub const STREAM_PROTOCOLS: [&str; 12] = [
 ];
 
 /// One registered destination, keeping the user-entered stream target and
-/// stream key separate from the composed destination URL.
+/// stream key separate from the composed destination URL, plus per-destination
+/// output metadata (display name, encoding preset snapshot, audio routing,
+/// bitrate, location, stream delay, captions, multistream flag).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DestinationEntry {
     pub destination: String,
     pub target: String,
     pub stream_key: String,
     pub protocol: String,
+    /// User-entered display name (empty = fall back to `destination`).
+    pub name: String,
+    pub encoding_preset: String,
+    pub encoding_preset_name: String,
+    pub output_format: String,
+    pub preset_width: u32,
+    pub preset_height: u32,
+    pub preset_fps: u32,
+    pub audio_track: String,
+    pub audio_track_map: String,
+    pub bitrate_kbps: u32,
+    pub location: String,
+    pub stream_delay_ms: u32,
+    pub captions_cea608: bool,
+    pub add_to_multistream: bool,
+    /// Set when a referenced custom preset was deleted from the catalog.
+    pub preset_missing: bool,
 }
 
 impl DestinationEntry {
+    /// New destination with default metadata (built-in default preset,
+    /// program audio mix, automatic track map, no delay, no captions).
+    pub fn new(destination: &str, target: &str, stream_key: &str, protocol: &str) -> Self {
+        let p = crate::encoder_catalog::default_preset();
+        Self {
+            destination: destination.to_string(),
+            target: target.to_string(),
+            stream_key: stream_key.to_string(),
+            protocol: protocol.to_string(),
+            name: String::new(),
+            encoding_preset: p.id.clone(),
+            encoding_preset_name: p.name.clone(),
+            output_format: p.format.clone(),
+            preset_width: p.width,
+            preset_height: p.height,
+            preset_fps: p.fps,
+            audio_track: "mix".to_string(),
+            audio_track_map: "auto".to_string(),
+            bitrate_kbps: p.bitrate_kbps,
+            location: String::new(),
+            stream_delay_ms: 0,
+            captions_cea608: false,
+            add_to_multistream: true,
+            preset_missing: false,
+        }
+    }
+
+    /// Display name: custom name when set, otherwise the composed destination.
+    pub fn display_name(&self) -> &str {
+        if self.name.is_empty() { &self.destination } else { &self.name }
+    }
+
+    /// Snapshot fields resolved against built-in presets when the snapshot name
+    /// is empty (e.g. a destination created directly from a preset id).
+    fn resolved_snapshot(&self) -> (String, String, u32, u32, u32) {
+        if !self.encoding_preset_name.is_empty() {
+            return (
+                self.encoding_preset_name.clone(),
+                if self.output_format.is_empty() { "mp4".to_string() } else { self.output_format.clone() },
+                self.preset_width,
+                self.preset_height,
+                self.preset_fps,
+            );
+        }
+        if let Some(p) = crate::encoder_catalog::builtin_by_id(&self.encoding_preset) {
+            return (p.name, p.format, p.width, p.height, p.fps);
+        }
+        (
+            self.encoding_preset.clone(),
+            if self.output_format.is_empty() { "mp4".to_string() } else { self.output_format.clone() },
+            self.preset_width,
+            self.preset_height,
+            self.preset_fps,
+        )
+    }
+
+    pub fn estimated_memory_mb(&self) -> u32 {
+        crate::encoder_catalog::estimate_memory_mb(
+            self.preset_width,
+            self.preset_height,
+            self.preset_fps,
+            self.bitrate_kbps,
+        )
+    }
+
+    /// Deterministic warning/help rows derived from the destination metadata.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.preset_missing {
+            out.push(format!(
+                "Encoding preset '{}' is no longer in the catalog; choose another preset.",
+                self.encoding_preset
+            ));
+        }
+        if self.stream_delay_ms >= 1000 {
+            out.push(format!(
+                "Stream delay of {} ms adds latency to this destination.",
+                self.stream_delay_ms
+            ));
+        }
+        if self.stream_delay_ms > 30_000 {
+            out.push("Stream delay above 30000 ms is unusual; verify the destination accepts it.".into());
+        }
+        if self.bitrate_kbps > 50_000 {
+            out.push("Bitrate above 50000 kbps may exceed uplink capacity.".into());
+        }
+        if (self.protocol == "rtmp" || self.protocol == "rtmps")
+            && self.stream_key.is_empty()
+            && !self.target.contains("streamkey")
+            && !self.target.contains("key=")
+        {
+            out.push(format!("No separate stream key is set for this {} destination.", self.protocol.to_uppercase()));
+        }
+        if self.captions_cea608 {
+            out.push("CEA-608/708 captions will be embedded in the output video.".into());
+        }
+        if self.estimated_memory_mb() > 1024 {
+            out.push(format!("Estimated memory usage is high ({} MB).", self.estimated_memory_mb()));
+        }
+        if self.protocol == "custom" {
+            out.push("Protocol is not recognized; the target URL is used as entered.".into());
+        }
+        out
+    }
+
+    pub fn apply_options(&mut self, o: &DestinationOptions) {
+        if let Some(v) = &o.name {
+            self.name = v.clone();
+        }
+        if let Some(v) = &o.encoding_preset {
+            self.encoding_preset = v.clone();
+            self.preset_missing = false;
+            match (o.preset_name.as_ref(), crate::encoder_catalog::builtin_by_id(v)) {
+                (Some(_), _) => {}
+                (None, Some(p)) => {
+                    self.encoding_preset_name = p.name.clone();
+                    self.output_format = p.format.clone();
+                    self.preset_width = p.width;
+                    self.preset_height = p.height;
+                    self.preset_fps = p.fps;
+                }
+                (None, None) => {
+                    self.encoding_preset_name.clear();
+                    self.output_format.clear();
+                    self.preset_width = 0;
+                    self.preset_height = 0;
+                    self.preset_fps = 0;
+                }
+            }
+        }
+        if let Some(v) = &o.preset_name {
+            self.encoding_preset_name = v.clone();
+            self.preset_missing = false;
+        }
+        if let Some(v) = &o.output_format {
+            self.output_format = v.clone();
+        }
+        if let Some(v) = o.preset_width {
+            self.preset_width = v;
+        }
+        if let Some(v) = o.preset_height {
+            self.preset_height = v;
+        }
+        if let Some(v) = o.preset_fps {
+            self.preset_fps = v;
+        }
+        if let Some(v) = &o.audio_track {
+            self.audio_track = v.clone();
+        }
+        if let Some(v) = &o.audio_track_map {
+            self.audio_track_map = v.clone();
+        }
+        if let Some(v) = o.bitrate_kbps {
+            self.bitrate_kbps = v;
+        }
+        if let Some(v) = &o.location {
+            self.location = v.clone();
+        }
+        if let Some(v) = o.stream_delay_ms {
+            self.stream_delay_ms = v;
+        }
+        if let Some(v) = o.captions_cea608 {
+            self.captions_cea608 = v;
+        }
+        if let Some(v) = o.add_to_multistream {
+            self.add_to_multistream = v;
+        }
+    }
+
     pub fn to_json(&self) -> Value {
+        let (preset_name, format, width, height, fps) = self.resolved_snapshot();
         json!({
             "destination": self.destination,
             "target": self.target,
             "streamKey": self.stream_key,
             "protocol": self.protocol,
             "hasStreamKey": !self.stream_key.is_empty(),
+            "name": self.name,
+            "displayName": self.display_name(),
+            "encodingPreset": self.encoding_preset,
+            "encodingPresetName": preset_name,
+            "outputFormat": format,
+            "audioTrack": self.audio_track,
+            "audioTrackMap": self.audio_track_map,
+            "bitrateKbps": self.bitrate_kbps,
+            "location": self.location,
+            "streamDelayMs": self.stream_delay_ms,
+            "captionsCea608": self.captions_cea608,
+            "addToMultistream": self.add_to_multistream,
+            "estimatedMemoryMb": self.estimated_memory_mb(),
+            "presetWidth": width,
+            "presetHeight": height,
+            "presetFps": fps,
+            "presetMissing": self.preset_missing,
+            "warnings": self.warnings(),
         })
+    }
+}
+
+/// Normalize an audio track selection: `mix` (program mix), `none`, or
+/// `track:N` for N in 1..=8. Empty means the program mix.
+pub fn normalize_audio_track(raw: &str) -> Result<String, String> {
+    let t = raw.trim().to_ascii_lowercase();
+    if t.is_empty() || matches!(t.as_str(), "mix" | "program" | "master" | "mixdown") {
+        return Ok("mix".into());
+    }
+    if matches!(t.as_str(), "none" | "off" | "mute") {
+        return Ok("none".into());
+    }
+    let num = t
+        .strip_prefix("track")
+        .map(str::trim)
+        .and_then(|r| {
+            let body = r
+                .strip_prefix(':')
+                .or_else(|| r.strip_prefix('-'))
+                .or(Some(r))?;
+            body.trim().parse::<u32>().ok()
+        });
+    match num {
+        Some(n) if (1..=8).contains(&n) => Ok(format!("track:{n}")),
+        _ => Err(format!(
+            "'audio_track' must be mix, none, or track:1..track:8 (got '{raw}')"
+        )),
+    }
+}
+
+/// Normalize an audio track map: `auto` (or empty) or comma-separated
+/// `source:destination` pairs (0..=16), e.g. `1:0,2:1`.
+pub fn normalize_audio_track_map(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("auto") {
+        return Ok("auto".into());
+    }
+    if t.len() > 128 {
+        return Err("'audio_track_map' is too long".into());
+    }
+    let mut parts_out = Vec::new();
+    for part in t.split(',') {
+        let p = part.trim();
+        let Some((a, b)) = p.split_once(':') else {
+            return Err("'audio_track_map' entries must look like '1:0,2:1' or 'auto'".into());
+        };
+        let parse = |s: &str, label: &str| -> Result<u32, String> {
+            let n = s
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("'audio_track_map' {label} must be an integer 0..=16"))?;
+            if n > 16 {
+                return Err(format!("'audio_track_map' {label} must be 0..=16"));
+            }
+            Ok(n)
+        };
+        let a = parse(a, "source")?;
+        let b = parse(b, "destination")?;
+        parts_out.push(format!("{a}:{b}"));
+    }
+    Ok(parts_out.join(","))
+}
+
+/// Optional per-destination metadata patch parsed from action requests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DestinationOptions {
+    pub name: Option<String>,
+    pub encoding_preset: Option<String>,
+    pub preset_name: Option<String>,
+    pub output_format: Option<String>,
+    pub preset_width: Option<u32>,
+    pub preset_height: Option<u32>,
+    pub preset_fps: Option<u32>,
+    pub audio_track: Option<String>,
+    pub audio_track_map: Option<String>,
+    pub bitrate_kbps: Option<u32>,
+    pub location: Option<String>,
+    pub stream_delay_ms: Option<u32>,
+    pub captions_cea608: Option<bool>,
+    pub add_to_multistream: Option<bool>,
+}
+
+fn opt_field<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|k| obj.get(*k)).filter(|v| !v.is_null())
+}
+
+fn opt_text(obj: &Map<String, Value>, keys: &[&str], field: &str, max: usize, allow_empty: bool) -> Result<Option<String>, String> {
+    let Some(v) = opt_field(obj, keys) else { return Ok(None) };
+    let s = v.as_str().ok_or_else(|| format!("'{field}' must be a string"))?;
+    let t = s.trim();
+    if t.chars().any(|c| c.is_control()) {
+        return Err(format!("'{field}' must not contain control characters"));
+    }
+    if t.chars().count() > max {
+        return Err(format!("'{field}' must be at most {max} characters"));
+    }
+    if !allow_empty && t.is_empty() {
+        return Err(format!("'{field}' must not be empty"));
+    }
+    Ok(Some(t.to_string()))
+}
+
+fn opt_uint(obj: &Map<String, Value>, keys: &[&str], field: &str, min: u32, max: u32) -> Result<Option<u32>, String> {
+    let Some(v) = opt_field(obj, keys) else { return Ok(None) };
+    let n = match v {
+        Value::Number(n) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0 && *f >= 0.0).map(|f| f as u64)),
+        Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+    .ok_or_else(|| format!("'{field}' must be an integer"))?;
+    if n < min as u64 || n > max as u64 {
+        return Err(format!("'{field}' must be between {min} and {max}"));
+    }
+    Ok(Some(n as u32))
+}
+
+fn opt_bool(obj: &Map<String, Value>, keys: &[&str], field: &str) -> Result<Option<bool>, String> {
+    let Some(v) = opt_field(obj, keys) else { return Ok(None) };
+    v.as_bool().map(Some).ok_or_else(|| format!("'{field}' must be a boolean"))
+}
+
+impl DestinationOptions {
+    /// Parse destination metadata fields from an action body. Unknown fields
+    /// (e.g. `action`, `target`, `stream_key`, `protocol`) are ignored.
+    pub fn parse(obj: &Map<String, Value>) -> Result<Self, String> {
+        let mut o = DestinationOptions::default();
+        o.name = opt_text(obj, &["name", "destination_name", "destinationName", "display_name", "displayName"], "name", 120, true)?;
+        o.encoding_preset = match opt_text(
+            obj,
+            &["encoding_preset", "encodingPreset", "preset", "preset_id", "presetId"],
+            "encoding_preset",
+            80,
+            false,
+        )? {
+            Some(v) => {
+                if !v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+                    return Err("'encoding_preset' may only contain letters, digits, '-', '_' and '.'".into());
+                }
+                Some(v)
+            }
+            None => None,
+        };
+        o.preset_name = opt_text(
+            obj,
+            &["preset_name", "encoding_preset_name", "encodingPresetName"],
+            "encoding_preset_name",
+            80,
+            false,
+        )?;
+        o.output_format = match opt_text(obj, &["output_format", "outputFormat", "format"], "output_format", 32, false)? {
+            Some(v) => {
+                let low = v.to_ascii_lowercase();
+                if !matches!(low.as_str(), "flv" | "ts" | "mp4" | "mov" | "mkv" | "webm" | "m4a") {
+                    return Err("'output_format' must be one of flv, ts, mp4, mov, mkv, webm".into());
+                }
+                Some(low)
+            }
+            None => None,
+        };
+        o.preset_width = opt_uint(obj, &["preset_width", "presetWidth"], "preset_width", 0, 7680)?;
+        o.preset_height = opt_uint(obj, &["preset_height", "presetHeight"], "preset_height", 0, 4320)?;
+        o.preset_fps = opt_uint(obj, &["preset_fps", "presetFps"], "preset_fps", 0, 120)?;
+        o.audio_track = match opt_text(
+            obj,
+            &["audio_track", "audioTrack", "audio_track_selection", "audioTrackSelection"],
+            "audio_track",
+            32,
+            true,
+        )? {
+            Some(v) => Some(normalize_audio_track(&v)?),
+            None => None,
+        };
+        o.audio_track_map = match opt_text(
+            obj,
+            &["audio_track_map", "audioTrackMap", "audio_map", "audioMap", "track_map", "trackMap"],
+            "audio_track_map",
+            128,
+            true,
+        )? {
+            Some(v) => Some(normalize_audio_track_map(&v)?),
+            None => None,
+        };
+        o.bitrate_kbps = opt_uint(
+            obj,
+            &["bitrate_kbps", "bitrateKbps", "bitrate", "video_bitrate_kbps"],
+            "bitrate_kbps",
+            64,
+            200_000,
+        )?;
+        o.location = opt_text(obj, &["location", "output_location", "outputLocation"], "location", 512, true)?;
+        o.stream_delay_ms = opt_uint(
+            obj,
+            &["stream_delay_ms", "streamDelayMs", "delay_ms", "delayMs", "stream_delay", "streamDelay"],
+            "stream_delay_ms",
+            0,
+            600_000,
+        )?;
+        o.captions_cea608 = opt_bool(
+            obj,
+            &["captions_cea608", "captionsCea608", "captions", "cea608", "captions_enabled"],
+            "captions_cea608",
+        )?;
+        o.add_to_multistream = opt_bool(
+            obj,
+            &["add_to_multistream", "addToMultistream", "multistream"],
+            "add_to_multistream",
+        )?;
+        Ok(o)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.encoding_preset.is_none()
+            && self.preset_name.is_none()
+            && self.output_format.is_none()
+            && self.preset_width.is_none()
+            && self.preset_height.is_none()
+            && self.preset_fps.is_none()
+            && self.audio_track.is_none()
+            && self.audio_track_map.is_none()
+            && self.bitrate_kbps.is_none()
+            && self.location.is_none()
+            && self.stream_delay_ms.is_none()
+            && self.captions_cea608.is_none()
+            && self.add_to_multistream.is_none()
     }
 }
 
@@ -206,12 +641,7 @@ pub fn compose_stream_destination(
             }
         }
     };
-    Ok(DestinationEntry {
-        destination,
-        target: target.to_string(),
-        stream_key: key.to_string(),
-        protocol: proto.to_string(),
-    })
+    Ok(DestinationEntry::new(&destination, target, key, proto))
 }
 
 /// Aggregated output/session state. Broadcast and record-to-disk are independent
@@ -256,19 +686,21 @@ impl OutputState {
     }
 
     /// Register a known stream destination (empty names and duplicates are ignored).
-    /// Returns `true` when the destination was added.
+    /// Returns `true` when the destination was added. Uses default metadata.
     pub fn add_destination(&mut self, dest: &str) -> bool {
+        self.add_destination_with_options(dest, &DestinationOptions::default())
+    }
+
+    /// Register a known stream destination with explicit metadata.
+    pub fn add_destination_with_options(&mut self, dest: &str, options: &DestinationOptions) -> bool {
         if dest.is_empty() || self.destinations.iter().any(|d| d == dest) {
             return false;
         }
         self.destinations.push(dest.to_string());
         let protocol = detect_protocol(dest).unwrap_or("custom").to_string();
-        self.destination_entries.push(DestinationEntry {
-            destination: dest.to_string(),
-            target: dest.to_string(),
-            stream_key: String::new(),
-            protocol,
-        });
+        let mut entry = DestinationEntry::new(dest, dest, "", &protocol);
+        entry.apply_options(options);
+        self.destination_entries.push(entry);
         true
     }
 
@@ -280,13 +712,25 @@ impl OutputState {
         stream_key: &str,
         protocol: Option<&str>,
     ) -> Result<String, String> {
-        let entry = compose_stream_destination(target, stream_key, protocol)?;
+        self.add_stream_destination_with_options(target, stream_key, protocol, &DestinationOptions::default())
+    }
+
+    /// Register a destination from a separate target + key with metadata.
+    pub fn add_stream_destination_with_options(
+        &mut self,
+        target: &str,
+        stream_key: &str,
+        protocol: Option<&str>,
+        options: &DestinationOptions,
+    ) -> Result<String, String> {
+        let mut entry = compose_stream_destination(target, stream_key, protocol)?;
         if self.destinations.iter().any(|d| d == &entry.destination) {
             return Err(format!(
                 "destination '{}' was not added (already registered)",
                 entry.destination
             ));
         }
+        entry.apply_options(options);
         let dest = entry.destination.clone();
         self.destinations.push(dest.clone());
         self.destination_entries.push(entry);
@@ -296,6 +740,60 @@ impl OutputState {
     /// Structured entry for a registered destination.
     pub fn destination_entry(&self, dest: &str) -> Option<&DestinationEntry> {
         self.destination_entries.iter().find(|e| e.destination == dest)
+    }
+
+    /// Update metadata on an existing destination. Returns the updated entry.
+    /// Unknown destinations are rejected.
+    pub fn update_destination(
+        &mut self,
+        dest: &str,
+        options: &DestinationOptions,
+    ) -> Result<DestinationEntry, String> {
+        if !self.destinations.iter().any(|d| d == dest) {
+            return Err(format!("unknown destination: {dest}"));
+        }
+        let protocol = detect_protocol(dest).unwrap_or("custom").to_string();
+        if let Some(pos) = self.destination_entries.iter().position(|e| e.destination == dest) {
+            self.destination_entries[pos].apply_options(options);
+            return Ok(self.destination_entries[pos].clone());
+        }
+        let mut entry = DestinationEntry::new(dest, dest, "", &protocol);
+        entry.apply_options(options);
+        self.destination_entries.push(entry.clone());
+        Ok(entry)
+    }
+
+    /// Remove a destination (and its metadata). If it was the active broadcast
+    /// destination the broadcast is stopped. Unknown destinations are rejected.
+    pub fn remove_destination(&mut self, dest: &str) -> Result<(), String> {
+        let Some(pos) = self.destinations.iter().position(|d| d == dest) else {
+            return Err(format!("unknown destination: {dest}"));
+        };
+        self.destinations.remove(pos);
+        self.destination_entries.retain(|e| e.destination != dest);
+        if self.active_stream_destination.as_deref() == Some(dest) {
+            self.stop_broadcast();
+        }
+        Ok(())
+    }
+
+    /// Refresh stored preset snapshot fields for destinations using `preset`.
+    pub fn sync_destination_preset(&mut self, preset: &crate::encoder_catalog::CatalogPreset) {
+        for entry in self.destination_entries.iter_mut().filter(|e| e.encoding_preset == preset.id) {
+            entry.encoding_preset_name = preset.name.clone();
+            entry.output_format = preset.format.clone();
+            entry.preset_width = preset.width;
+            entry.preset_height = preset.height;
+            entry.preset_fps = preset.fps;
+            entry.preset_missing = false;
+        }
+    }
+
+    /// Flag destinations referencing a deleted preset.
+    pub fn mark_destination_preset_missing(&mut self, preset_id: &str) {
+        for entry in self.destination_entries.iter_mut().filter(|e| e.encoding_preset == preset_id) {
+            entry.preset_missing = true;
+        }
     }
 
     /// Start network broadcast to `dest`. Unknown destinations are rejected.
@@ -702,5 +1200,117 @@ mod tests {
         assert_eq!(v["destinationEntries"][0]["streamKey"], json!("secret"));
         assert_eq!(v["destinationEntries"][0]["protocol"], json!("rtmp"));
         assert_eq!(v["destinationEntries"][0]["hasStreamKey"], json!(true));
+    }
+
+    #[test]
+    fn destination_metadata_options_update_remove_and_preset_sync() {
+        let opts = DestinationOptions::parse(
+            json!({
+                "name": "Main",
+                "encoding_preset": "h264-720p30-3000",
+                "audio_track": "track 2",
+                "audio_track_map": "1:0, 2:1",
+                "bitrate_kbps": 3300,
+                "location": "D:/out/main",
+                "stream_delay_ms": 1200,
+                "captions_cea608": true,
+                "add_to_multistream": false
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(opts.audio_track.as_deref(), Some("track:2"));
+        assert_eq!(opts.audio_track_map.as_deref(), Some("1:0,2:1"));
+        assert!(!opts.is_empty());
+
+        let mut s = OutputState::new();
+        assert!(s.add_destination_with_options("rtmp://studio/primary", &opts));
+        let e = s.destination_entry("rtmp://studio/primary").unwrap();
+        assert_eq!(e.name, "Main");
+        assert_eq!(e.display_name(), "Main");
+        assert_eq!(e.audio_track, "track:2");
+        assert_eq!(e.bitrate_kbps, 3300);
+        assert_eq!(e.stream_delay_ms, 1200);
+        assert!(e.captions_cea608);
+        assert!(!e.add_to_multistream);
+        assert_eq!(e.encoding_preset, "h264-720p30-3000");
+        assert_eq!(e.output_format, "flv");
+        assert_eq!(e.preset_width, 1280);
+        assert!(e.estimated_memory_mb() > 0);
+        let w = e.warnings();
+        assert!(w.iter().any(|m| m.contains("Stream delay")));
+        assert!(w.iter().any(|m| m.contains("CEA-608/708")));
+        let j = e.to_json();
+        assert_eq!(j["displayName"], json!("Main"));
+        assert_eq!(j["captionsCea608"], json!(true));
+        assert_eq!(j["addToMultistream"], json!(false));
+
+        // Update only given fields.
+        let patch = DestinationOptions::parse(
+            json!({"name": "Renamed", "stream_delay_ms": 0, "captions_cea608": false, "audio_track": "none"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        let updated = s.update_destination("rtmp://studio/primary", &patch).unwrap();
+        assert_eq!(updated.name, "Renamed");
+        assert_eq!(updated.stream_delay_ms, 0);
+        assert!(!updated.captions_cea608);
+        assert_eq!(updated.audio_track, "none");
+        assert_eq!(updated.bitrate_kbps, 3300, "unspecified fields unchanged");
+        assert!(s.update_destination("rtmp://nope", &patch).is_err());
+
+        // Parse validation.
+        let bad = [
+            json!({"audio_track": "track:9"}),
+            json!({"audio_track_map": "x"}),
+            json!({"audio_track_map": "1:99"}),
+            json!({"bitrate_kbps": 1}),
+            json!({"stream_delay_ms": -1}),
+            json!({"captions_cea608": "yes"}),
+            json!({"encoding_preset": "bad preset!"}),
+            json!({"encoding_preset": ""}),
+            json!({"output_format": "avi"}),
+            json!({"location": 5}),
+            json!({"name": 9}),
+        ];
+        for b in bad {
+            assert!(DestinationOptions::parse(b.as_object().unwrap()).is_err(), "should reject {b}");
+        }
+
+        // Preset sync + missing marker.
+        let mut p = crate::encoder_catalog::default_preset();
+        p.id = "custom-x".into();
+        p.name = "Custom X".into();
+        p.format = "mkv".into();
+        p.width = 1280;
+        p.height = 720;
+        p.fps = 50;
+        let popts = DestinationOptions::parse(
+            json!({"encoding_preset": "custom-x", "preset_name": "Custom X", "output_format": "mkv", "preset_width": 1280, "preset_height": 720, "preset_fps": 50})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(s.add_destination_with_options("rtmp://studio/custom", &popts));
+        p.name = "Custom X v2".into();
+        s.sync_destination_preset(&p);
+        let ce = s.destination_entry("rtmp://studio/custom").unwrap();
+        assert_eq!(ce.encoding_preset_name, "Custom X v2");
+        assert!(!ce.preset_missing);
+        s.mark_destination_preset_missing("custom-x");
+        let ce = s.destination_entry("rtmp://studio/custom").unwrap();
+        assert!(ce.preset_missing);
+        assert!(ce.warnings().iter().any(|m| m.contains("no longer in the catalog")));
+
+        // Remove active destination stops broadcast; unknown remove errors.
+        s.start_broadcast("rtmp://studio/primary").unwrap();
+        s.remove_destination("rtmp://studio/primary").unwrap();
+        assert!(!s.broadcast);
+        assert_eq!(s.active_stream_destination, None);
+        assert_eq!(s.destinations, vec!["rtmp://studio/custom".to_string()]);
+        assert!(s.destination_entry("rtmp://studio/primary").is_none());
+        assert!(s.remove_destination("rtmp://studio/primary").is_err());
     }
 }

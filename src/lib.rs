@@ -8,6 +8,7 @@ pub mod commands;
 pub mod commands_list;
 pub mod descriptor;
 pub mod document;
+pub mod encoder_catalog;
 pub mod http;
 pub mod http_server;
 pub mod hwaccel;

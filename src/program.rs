@@ -89,7 +89,7 @@ fn unit_f64(v: &Value, name: &str, default: f64) -> Result<f64, String> {
     }
 }
 
-fn parse_layer_keying(l: &Map<String, Value>, idx: usize) -> Result<Option<LayerKeying>, String> {
+fn parse_layer_keying(l: &Map<String, Value>, label: &str) -> Result<Option<LayerKeying>, String> {
     let mut chroma: Option<ChromaKey> = None;
     let mut luma: Option<LumaKey> = None;
     let mut preserve_alpha = false;
@@ -122,33 +122,39 @@ fn parse_layer_keying(l: &Map<String, Value>, idx: usize) -> Result<Option<Layer
                         .unwrap_or("0x00FF00");
                     let color = normalize_key_color(color_raw)?;
                     let similarity = match o.get("similarity").or_else(|| o.get("threshold")).or_else(|| o.get("tolerance")) {
-                        Some(v) => unit_f64(v, &format!("inputs[{idx}].chroma_key.similarity"), 0.3)?,
+                        Some(v) => unit_f64(v, &format!("{label}.chroma_key.similarity"), 0.3)?,
                         None => 0.3,
                     };
                     let blend = match o.get("blend").or_else(|| o.get("softness")) {
-                        Some(v) => unit_f64(v, &format!("inputs[{idx}].chroma_key.blend"), 0.1)?,
+                        Some(v) => unit_f64(v, &format!("{label}.chroma_key.blend"), 0.1)?,
                         None => 0.1,
                     };
                     let despill = o.get("despill").and_then(Value::as_bool).unwrap_or(true);
                     chroma = Some(ChromaKey { color, similarity: similarity.max(1e-5), blend, despill });
                 }
             }
-            _ => return Err(format!("inputs[{idx}].chroma_key must be a boolean, string or object")),
+            _ => return Err(format!("{label}.chroma_key must be a boolean, string or object")),
         }
     }
     if chroma.is_some() {
-        // Top-level overrides for chroma tuning.
+        // Top-level overrides for chroma tuning (also lets `chroma_key: true`
+        // plus `key_color` round-trip the flattened serialized form).
         if let Some(c) = chroma.take() {
+            let color = match l.get("key_color").or_else(|| l.get("color")) {
+                Some(Value::String(s)) => normalize_key_color(s)?,
+                Some(Value::Null) | None => c.color,
+                Some(_) => return Err(format!("{label}.key_color must be a string")),
+            };
             let similarity = match l.get("key_similarity").or_else(|| l.get("similarity")) {
-                Some(v) => unit_f64(v, &format!("inputs[{idx}].key_similarity"), c.similarity)?,
+                Some(v) => unit_f64(v, &format!("{label}.key_similarity"), c.similarity)?,
                 None => c.similarity,
             };
             let blend = match l.get("key_blend").or_else(|| l.get("blend")) {
-                Some(v) => unit_f64(v, &format!("inputs[{idx}].key_blend"), c.blend)?,
+                Some(v) => unit_f64(v, &format!("{label}.key_blend"), c.blend)?,
                 None => c.blend,
             };
             let despill = l.get("key_despill").and_then(Value::as_bool).unwrap_or(c.despill);
-            chroma = Some(ChromaKey { color: c.color, similarity: similarity.max(1e-5), blend, despill });
+            chroma = Some(ChromaKey { color, similarity: similarity.max(1e-5), blend, despill });
         }
     }
 
@@ -168,31 +174,65 @@ fn parse_layer_keying(l: &Map<String, Value>, idx: usize) -> Result<Option<Layer
                 let enabled = o.get("enabled").and_then(Value::as_bool).unwrap_or(true);
                 if enabled {
                     let threshold = match o.get("threshold") {
-                        Some(v) => unit_f64(v, &format!("inputs[{idx}].luma_key.threshold"), 0.1)?,
+                        Some(v) => unit_f64(v, &format!("{label}.luma_key.threshold"), 0.1)?,
                         None => 0.1,
                     };
                     let tolerance = match o.get("tolerance") {
-                        Some(v) => unit_f64(v, &format!("inputs[{idx}].luma_key.tolerance"), 0.1)?,
+                        Some(v) => unit_f64(v, &format!("{label}.luma_key.tolerance"), 0.1)?,
                         None => 0.1,
                     };
                     let softness = match o.get("softness") {
-                        Some(v) => unit_f64(v, &format!("inputs[{idx}].luma_key.softness"), 0.0)?,
+                        Some(v) => unit_f64(v, &format!("{label}.luma_key.softness"), 0.0)?,
                         None => 0.0,
                     };
                     luma = Some(LumaKey { threshold, tolerance, softness });
                 }
             }
-            _ => return Err(format!("inputs[{idx}].luma_key must be a boolean, string or object")),
+            _ => return Err(format!("{label}.luma_key must be a boolean, string or object")),
         }
     }
     if let Some(v) = l.get("preserve_alpha").or_else(|| l.get("alpha")) {
-        preserve_alpha = v.as_bool().ok_or_else(|| format!("inputs[{idx}].preserve_alpha must be a boolean"))?;
+        preserve_alpha = v.as_bool().ok_or_else(|| format!("{label}.preserve_alpha must be a boolean"))?;
     }
     if chroma.is_none() && luma.is_none() && !preserve_alpha {
         Ok(None)
     } else {
         Ok(Some(LayerKeying { chroma, luma, preserve_alpha }))
     }
+}
+
+/// Parse a keying configuration object (top-level `chroma_key` / `luma_key` /
+/// `preserve_alpha`, the short aliases `chroma` / `luma` / `alpha`, or a nested
+/// `keying` object) into an optional [`LayerKeying`]. Disabled keys parse as
+/// `None`; an all-disabled configuration returns `Ok(None)`.
+pub fn parse_keying_config(obj: &Map<String, Value>) -> Result<Option<LayerKeying>, String> {
+    let source = match obj.get("keying") {
+        Some(Value::Object(inner)) => inner,
+        Some(Value::Null) => return Ok(None),
+        Some(_) => return Err("'keying' must be an object".into()),
+        None => obj,
+    };
+    let mut l = Map::new();
+    l.insert("path".into(), Value::String("keying".into()));
+    for (k, v) in source {
+        l.insert(k.clone(), v.clone());
+    }
+    if !l.contains_key("chroma_key") && !l.contains_key("key_color") {
+        if let Some(v) = l.remove("chroma") {
+            l.insert("chroma_key".into(), v);
+        }
+    }
+    if !l.contains_key("luma_key") {
+        if let Some(v) = l.remove("luma") {
+            l.insert("luma_key".into(), v);
+        }
+    }
+    if !l.contains_key("preserve_alpha") {
+        if let Some(v) = l.remove("alpha") {
+            l.insert("preserve_alpha".into(), v);
+        }
+    }
+    parse_layer_keying(&l, "keying")
 }
 
 impl LayerInput {
@@ -221,6 +261,28 @@ impl LayerInput {
                 if k.preserve_alpha {
                     obj.insert("preserve_alpha".into(), json!(true));
                 }
+                let mut keying = Map::new();
+                keying.insert(
+                    "chroma".into(),
+                    match &k.chroma {
+                        Some(c) => json!({
+                            "color": c.color, "similarity": c.similarity,
+                            "blend": c.blend, "despill": c.despill
+                        }),
+                        None => Value::Null,
+                    },
+                );
+                keying.insert(
+                    "luma".into(),
+                    match &k.luma {
+                        Some(l) => json!({
+                            "threshold": l.threshold, "tolerance": l.tolerance, "softness": l.softness
+                        }),
+                        None => Value::Null,
+                    },
+                );
+                keying.insert("preserveAlpha".into(), json!(k.preserve_alpha));
+                obj.insert("keying".into(), Value::Object(keying));
             }
         }
         v
@@ -250,7 +312,7 @@ pub fn parse_layer_inputs(value: &Value) -> Result<Vec<LayerInput>, String> {
             y: l.get("y").and_then(Value::as_i64).unwrap_or(0) as i32,
             width: l.get("width").and_then(Value::as_u64).map(|v| v as u32),
             height: l.get("height").and_then(Value::as_u64).map(|v| v as u32),
-            keying: parse_layer_keying(l, i)?,
+            keying: parse_layer_keying(l, &format!("inputs[{i}]"))?,
         });
     }
     Ok(inputs)
@@ -324,6 +386,26 @@ impl ProgramConfig {
     }
 
     pub fn width(&self) -> u32 { self.width.unwrap_or(1920) }
+    /// Replace the keying configuration of an existing program layer.
+    pub fn set_layer_keying(&mut self, index: usize, keying: Option<LayerKeying>) -> Result<(), String> {
+        match self.inputs.get_mut(index) {
+            Some(input) => {
+                input.keying = keying;
+                Ok(())
+            }
+            None => Err(format!(
+                "layer index {index} out of range ({} program layer(s) configured)",
+                self.inputs.len()
+            )),
+        }
+    }
+
+    /// Append a program layer (used when the keying panel creates a new layer).
+    pub fn push_layer(&mut self, input: LayerInput) -> usize {
+        self.inputs.push(input);
+        self.inputs.len() - 1
+    }
+
     pub fn height(&self) -> u32 { self.height.unwrap_or(1080) }
     pub fn fps(&self) -> u32 { self.fps.unwrap_or(25) }
     pub fn duration_secs(&self) -> f64 { self.duration_secs.unwrap_or(1.0) }
@@ -499,7 +581,14 @@ pub fn render_composite_with_options(
                         let dtype = if low == "blue" || low == "0x0000FF" { "blue" } else { "green" };
                         chain.push_str(&format!(",despill=type={dtype}"));
                     }
-                    chain.push_str(",format=yuva420p");
+                    if let Some(l) = &k.luma {
+                        chain.push_str(&format!(
+                            ",format=yuva420p,lumakey={}:{}:{}",
+                            l.threshold, l.tolerance, l.softness
+                        ));
+                    } else {
+                        chain.push_str(",format=yuva420p");
+                    }
                 } else if let Some(l) = &k.luma {
                     chain.push_str(&format!(
                         "format=yuva420p,lumakey={}:{}:{}",
@@ -689,5 +778,80 @@ mod tests {
         let box_px = px(60, 40);
         assert!(box_px.0 > 140 && box_px.1 < 120, "red box should remain visible, got {box_px:?}");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn keying_config_parse_and_flattened_roundtrip() {
+        let parsed = parse_keying_config(
+            json!({
+                "chroma_key": {"color": "#00FF00", "similarity": 0.32, "blend": 0.12, "despill": false},
+                "luma_key": {"threshold": 0.2, "tolerance": 0.15, "softness": 0.05},
+                "preserve_alpha": true
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap()
+        .expect("keying parsed");
+        let c = parsed.chroma.as_ref().unwrap();
+        assert_eq!(c.color, "0x00FF00");
+        assert!((c.similarity - 0.32).abs() < 1e-9);
+        assert!((c.blend - 0.12).abs() < 1e-9);
+        assert!(!c.despill);
+        let l = parsed.luma.as_ref().unwrap();
+        assert!((l.threshold - 0.2).abs() < 1e-9);
+        assert!((l.tolerance - 0.15).abs() < 1e-9);
+        assert!((l.softness - 0.05).abs() < 1e-9);
+        assert!(parsed.preserve_alpha);
+
+        // Nested `keying` object and short aliases.
+        let parsed2 = parse_keying_config(
+            json!({"keying": {"chroma": {"color": "blue", "similarity": 0.4}, "alpha": true}})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(parsed2.chroma.as_ref().unwrap().color, "blue");
+        assert!(parsed2.preserve_alpha);
+        assert!(parsed2.luma.is_none());
+
+        // All-disabled returns None.
+        assert!(parse_keying_config(
+            json!({"chroma_key": false, "luma_key": false, "preserve_alpha": false})
+                .as_object()
+                .unwrap()
+        )
+        .unwrap()
+        .is_none());
+
+        // Flattened serialized form round-trips the key color and tuning.
+        let input = LayerInput {
+            path: "a.png".into(),
+            x: 1,
+            y: 2,
+            width: Some(64),
+            height: Some(36),
+            keying: Some(parsed.clone()),
+        };
+        let flat = input.to_json();
+        assert_eq!(flat["key_color"], json!("0x00FF00"));
+        assert_eq!(flat["keying"]["chroma"]["color"], json!("0x00FF00"));
+        let reparsed = parse_layer_inputs(&Value::Array(vec![flat])).unwrap();
+        assert_eq!(reparsed.len(), 1);
+        assert_eq!(reparsed[0].keying, Some(parsed));
+
+        // Validation.
+        for bad in [
+            json!({"chroma_key": {"color": "bad color!"}}),
+            json!({"chroma_key": {"similarity": 2.0}}),
+            json!({"chroma_key": "green", "key_similarity": 2.0}),
+            json!({"chroma_key": "green", "key_color": 7}),
+            json!({"luma_key": {"threshold": -0.5}}),
+            json!({"preserve_alpha": "yes"}),
+            json!({"keying": []}),
+        ] {
+            assert!(parse_keying_config(bad.as_object().unwrap()).is_err(), "should reject {bad}");
+        }
     }
 }

@@ -707,15 +707,20 @@ fn destination_response(
             "stream_key": e.stream_key,
             "protocol": e.protocol,
             "hasStreamKey": !e.stream_key.is_empty(),
+            "destinationEntry": e.to_json(),
         }),
         None => json!({ "destination": dest }),
     }
 }
 
 /// `POST /api/v1/actions/output` — body
-/// `{"action": "add-destination"|"start-broadcast"|"stop-broadcast"|"toggle-record"|"iso-toggle"|"snapshot",
+/// `{"action": "add-destination"|"update-destination"|"remove-destination"|
+///   "start-broadcast"|"stop-broadcast"|"toggle-record"|"iso-toggle"|"snapshot",
 ///   "target"?: string, "stream_key"?: string, "protocol"?: string,
-///   "destination"?: string, "time_ms"?: u64, "name"?: string}`.
+///   "destination"?: string, "time_ms"?: u64, "name"?: string}` plus optional
+/// per-destination metadata fields (`encoding_preset`, `audio_track`,
+/// `audio_track_map`, `bitrate_kbps`, `location`, `stream_delay_ms`,
+/// `captions_cea608`, `add_to_multistream`).
 fn action_output(s: &mut Session, obj: &Map<String, Value>) -> (u16, Value) {
     let Some(action) = obj
         .get("action")
@@ -735,14 +740,19 @@ fn action_output(s: &mut Session, obj: &Map<String, Value>) -> (u16, Value) {
     };
     match action {
         "add-destination" => {
+            let options = match crate::outputs::DestinationOptions::parse(obj) {
+                Ok(o) => o,
+                Err(e) => return bad(e),
+            };
             if let Some(entry) = match parse_stream_target_request(obj) {
                 Ok(v) => v,
                 Err(e) => return e,
             } {
-                match s.app.outputs.add_stream_destination(
+                match s.app.outputs.add_stream_destination_with_options(
                     &entry.target,
                     &entry.stream_key,
                     Some(&entry.protocol),
+                    &options,
                 ) {
                     Ok(dest) => {
                         let extra = destination_response(&s.app.outputs, &dest, None);
@@ -761,11 +771,47 @@ fn action_output(s: &mut Session, obj: &Map<String, Value>) -> (u16, Value) {
                 Ok(d) => d,
                 Err(e) => return e,
             };
-            if !s.app.outputs.add_destination(&dest) {
+            if !s.app.outputs.add_destination_with_options(&dest, &options) {
                 return conflict(format!("destination '{dest}' was not added (already registered)"));
             }
             let extra = destination_response(&s.app.outputs, &dest, None);
             output_ok(s.app, action, extra)
+        }
+        "update-destination" => {
+            let dest = match destination(obj) {
+                Ok(d) => d,
+                Err(e) => return e,
+            };
+            let options = match crate::outputs::DestinationOptions::parse(obj) {
+                Ok(o) => o,
+                Err(e) => return bad(e),
+            };
+            if options.is_empty() {
+                return bad("no updatable destination fields were provided");
+            }
+            match s.app.outputs.update_destination(&dest, &options) {
+                Ok(entry) => {
+                    let extra = destination_response(&s.app.outputs, &dest, Some(&entry));
+                    output_ok(s.app, action, extra)
+                }
+                Err(e) if e.starts_with("unknown destination") => (404, json!({ "error": e })),
+                Err(e) => bad(e),
+            }
+        }
+        "remove-destination" => {
+            let dest = match destination(obj) {
+                Ok(d) => d,
+                Err(e) => return e,
+            };
+            match s.app.outputs.remove_destination(&dest) {
+                Ok(()) => output_ok(
+                    s.app,
+                    action,
+                    json!({ "destination": dest, "removed": true }),
+                ),
+                Err(e) if e.starts_with("unknown destination") => (404, json!({ "error": e })),
+                Err(e) => bad(e),
+            }
         }
         "start-broadcast" => {
             let dest = if let Some(entry) = match parse_stream_target_request(obj) {
@@ -865,7 +911,7 @@ fn action_output(s: &mut Session, obj: &Map<String, Value>) -> (u16, Value) {
             }
         }
         other => bad(format!(
-            "unknown output action '{other}' (expected add-destination, start-broadcast, stop-broadcast, toggle-record, iso-toggle, snapshot)"
+            "unknown output action '{other}' (expected add-destination, update-destination, remove-destination, start-broadcast, stop-broadcast, toggle-record, iso-toggle, snapshot)"
         )),
     }
 }

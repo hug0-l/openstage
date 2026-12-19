@@ -114,6 +114,8 @@ pub struct ServerState {
     pub multistream: crate::multistream::MultistreamController,
     /// Program compositor configuration used by output actions.
     pub program: crate::program::ProgramConfig,
+    /// Encoder preset catalog (built-in + user-saved custom presets).
+    pub encoder_presets: crate::encoder_catalog::EncoderPresetStore,
     /// Last successful program compositor render report.
     pub last_program_render: Option<Value>,
     /// Last real audio analysis report (`POST /api/v1/audio/analyze`).
@@ -122,6 +124,8 @@ pub struct ServerState {
     pub program_render_count: u32,
     /// When set, multistream state is persisted to this JSON file.
     multistream_path: Option<PathBuf>,
+    /// When set, custom encoder presets are persisted to this JSON file.
+    preset_path: Option<PathBuf>,
     /// When set, settings updates are persisted to this JSON file.
     settings_path: Option<PathBuf>,
     started: Instant,
@@ -144,6 +148,16 @@ impl ServerState {
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .map(|v| crate::multistream::MultistreamController::from_persist_json(&v))
             .unwrap_or_else(|| crate::multistream::MultistreamController::new(Default::default()));
+        let preset_path = std::env::var_os("OPENSTAGE_ENCODER_PRESETS_PATH")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| settings_path.as_ref().map(|p| p.with_file_name("encoder-presets.json")));
+        let encoder_presets = preset_path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .map(|v| crate::encoder_catalog::EncoderPresetStore::from_json(&v))
+            .unwrap_or_else(crate::encoder_catalog::EncoderPresetStore::new);
         let mut state = Self {
             app: default_app(),
             governor: LatencyGovernor::new(settings.fixed_latency_ms),
@@ -162,10 +176,12 @@ impl ServerState {
             transition_bank: crate::transition_bank::TransitionBank::default(),
             multistream,
             program: crate::program::ProgramConfig::default(),
+            encoder_presets,
             last_program_render: None,
             last_audio_analysis: None,
             program_render_count: 0,
             multistream_path,
+            preset_path,
             settings_path,
             started: Instant::now(),
         };
@@ -188,6 +204,125 @@ impl ServerState {
             text.push('\n');
             let _ = std::fs::write(path, text);
         }
+    }
+
+    fn persist_encoder_presets(&self) {
+        let Some(path) = &self.preset_path else { return };
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        if let Ok(mut text) = serde_json::to_string_pretty(&self.encoder_presets.to_persist_json()) {
+            text.push('\n');
+            let _ = std::fs::write(path, text);
+        }
+    }
+
+    /// `GET/POST /api/v1/encoder-presets` — list/select/save/delete presets.
+    fn post_encoder_presets(&mut self, body: &[u8]) -> (u16, Value) {
+        let parsed: Value = if body.iter().all(|b| b.is_ascii_whitespace()) {
+            json!({})
+        } else {
+            match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": format!("invalid JSON body: {e}") })),
+            }
+        };
+        let Some(obj) = parsed.as_object() else {
+            return (400, json!({ "error": "body must be a JSON object" }));
+        };
+        let action = match obj.get("action") {
+            None | Some(Value::Null) => "list",
+            Some(Value::String(s)) => s.trim(),
+            Some(_) => return (400, json!({ "error": "'action' must be a string" })),
+        };
+        let id_arg = |required: bool| -> Result<Option<String>, (u16, Value)> {
+            match obj.get("id").or_else(|| obj.get("preset_id")).or_else(|| obj.get("presetId")) {
+                None | Some(Value::Null) if !required => Ok(None),
+                None | Some(Value::Null) => Err((400, json!({ "error": "'id' is required" }))),
+                Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_string())),
+                Some(Value::String(_)) => Err((400, json!({ "error": "'id' must not be empty" }))),
+                Some(_) => Err((400, json!({ "error": "'id' must be a string" }))),
+            }
+        };
+        let mut response = match action {
+            "list" => {
+                let mut v = self.encoder_presets.to_json();
+                if let Some(m) = v.as_object_mut() {
+                    m.insert("ok".into(), json!(true));
+                    m.insert("action".into(), json!("list"));
+                }
+                v
+            }
+            "select" => {
+                let id = match id_arg(true) {
+                    Ok(Some(id)) => id,
+                    Ok(None) => unreachable!(),
+                    Err(e) => return e,
+                };
+                match self.encoder_presets.select(&id) {
+                    Ok(p) => {
+                        self.persist_encoder_presets();
+                        let mut v = self.encoder_presets.to_json();
+                        if let Some(m) = v.as_object_mut() {
+                            m.insert("ok".into(), json!(true));
+                            m.insert("action".into(), json!("select"));
+                            m.insert("preset".into(), p.to_json());
+                        }
+                        v
+                    }
+                    Err(e) => return (404, json!({ "error": e })),
+                }
+            }
+            "save" => match self.encoder_presets.save(obj) {
+                Ok(saved) => {
+                    self.app.outputs.sync_destination_preset(&saved);
+                    self.persist_encoder_presets();
+                    let mut v = self.encoder_presets.to_json();
+                    if let Some(m) = v.as_object_mut() {
+                        m.insert("ok".into(), json!(true));
+                        m.insert("action".into(), json!("save"));
+                        m.insert("preset".into(), saved.to_json());
+                    }
+                    v
+                }
+                Err(e) => return (400, json!({ "error": e })),
+            },
+            "delete" => {
+                let id = match id_arg(true) {
+                    Ok(Some(id)) => id,
+                    Ok(None) => unreachable!(),
+                    Err(e) => return e,
+                };
+                let builtin = crate::encoder_catalog::builtin_by_id(&id).is_some();
+                match self.encoder_presets.delete(&id) {
+                    Ok(()) => {
+                        self.app.outputs.mark_destination_preset_missing(&id);
+                        self.persist_encoder_presets();
+                        let mut v = self.encoder_presets.to_json();
+                        if let Some(m) = v.as_object_mut() {
+                            m.insert("ok".into(), json!(true));
+                            m.insert("action".into(), json!("delete"));
+                            m.insert("deleted".into(), json!(id));
+                        }
+                        v
+                    }
+                    Err(e) if builtin => return (409, json!({ "error": e })),
+                    Err(e) => return (404, json!({ "error": e })),
+                }
+            }
+            other => {
+                return (
+                    400,
+                    json!({ "error": format!("unknown encoder preset action '{other}' (expected list, select, save, delete)") }),
+                )
+            }
+        };
+        if let Some(m) = response.as_object_mut() {
+            m.insert("outputs".into(), crate::http::state_outputs(&self.app.outputs));
+        }
+        (200, response)
     }
 
     /// Microseconds since this state was created (server clock).
@@ -474,6 +609,12 @@ impl ServerState {
             }
             return (405, json!({ "error": "method not allowed" }));
         }
+        if clean == "/api/v1/encoder-presets" {
+            if method.eq_ignore_ascii_case("GET") {
+                return (200, self.encoder_presets.to_json());
+            }
+            return (405, json!({ "error": "method not allowed" }));
+        }
         if clean == "/api/v1/audio/analysis" {
             if method.eq_ignore_ascii_case("GET") {
                 return (200, json!({ "analysis": self.last_audio_analysis }));
@@ -601,10 +742,125 @@ impl ServerState {
             }
             return (200, json!({ "ok": true, "action": "configure-program", "program": self.program.to_json() }));
         }
+        if action == "configure-keying" {
+            let layer_val = obj
+                .get("layer")
+                .or_else(|| obj.get("layer_index"))
+                .or_else(|| obj.get("layerIndex"));
+            let Some(layer_v) = layer_val else {
+                return (400, json!({ "error": "'layer' is required (0-based program layer index)" }));
+            };
+            let Some(layer_u64) = layer_v.as_u64() else {
+                return (400, json!({ "error": "'layer' must be a non-negative integer" }));
+            };
+            let layer = layer_u64 as usize;
+            let keying = match crate::program::parse_keying_config(obj) {
+                Ok(k) => k,
+                Err(e) => return (400, json!({ "error": e })),
+            };
+            let existing = self.program.inputs.len();
+            if layer < existing {
+                if let Err(e) = self.program.set_layer_keying(layer, keying) {
+                    return (400, json!({ "error": e }));
+                }
+            } else if layer == existing {
+                let Some(path) = obj
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return (400, json!({ "error": "a new keying layer requires 'path'" }));
+                };
+                if path.chars().any(|c| c.is_control()) {
+                    return (400, json!({ "error": "'path' must not contain control characters" }));
+                }
+                let x = obj.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let y = obj.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let parse_dim = |key: &str, max: u64| -> Result<Option<u32>, (u16, Value)> {
+                    match obj.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => match v.as_u64() {
+                            Some(n) if n >= 1 && n <= max => Ok(Some(n as u32)),
+                            _ => Err((400, json!({ "error": format!("'{key}' must be an integer 1..={max}") }))),
+                        },
+                    }
+                };
+                let width = match parse_dim("width", 7680) {
+                    Ok(w) => w,
+                    Err(e) => return e,
+                };
+                let height = match parse_dim("height", 4320) {
+                    Ok(h) => h,
+                    Err(e) => return e,
+                };
+                self.program.push_layer(crate::program::LayerInput {
+                    path: path.to_string(),
+                    x,
+                    y,
+                    width,
+                    height,
+                    keying,
+                });
+            } else {
+                return (
+                    400,
+                    json!({ "error": format!("layer index {layer} out of range ({existing} program layer(s) configured)") }),
+                );
+            }
+            return (
+                200,
+                json!({
+                    "ok": true,
+                    "action": "configure-keying",
+                    "layer": layer,
+                    "program": self.program.to_json(),
+                }),
+            );
+        }
+        // Destination add/update requests that name an encoding preset are
+        // enriched with the catalog preset snapshot and default bitrate.
+        let mut enriched_body: Option<Vec<u8>> = None;
+        if action == "add-destination" || action == "update-destination" {
+            let preset_id = obj
+                .get("encoding_preset")
+                .or_else(|| obj.get("encodingPreset"))
+                .or_else(|| obj.get("preset"))
+                .or_else(|| obj.get("preset_id"))
+                .or_else(|| obj.get("presetId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(id) = preset_id {
+                match self.encoder_presets.find(id) {
+                    Some(p) => {
+                        let mut m = obj.clone();
+                        m.insert("encoding_preset".into(), json!(p.id));
+                        m.insert("preset_name".into(), json!(p.name));
+                        m.insert("output_format".into(), json!(p.format));
+                        m.insert("preset_width".into(), json!(p.width));
+                        m.insert("preset_height".into(), json!(p.height));
+                        m.insert("preset_fps".into(), json!(p.fps));
+                        let has_bitrate = obj.get("bitrate_kbps").is_some()
+                            || obj.get("bitrateKbps").is_some()
+                            || obj.get("bitrate").is_some()
+                            || obj.get("video_bitrate_kbps").is_some();
+                        if !has_bitrate {
+                            m.insert("bitrate_kbps".into(), json!(p.bitrate_kbps));
+                        }
+                        enriched_body = serde_json::to_vec(&Value::Object(m)).ok();
+                    }
+                    None => {
+                        return (400, json!({ "error": format!("unknown encoding preset '{id}'") }));
+                    }
+                }
+            }
+        }
+        let forward: &[u8] = enriched_body.as_deref().unwrap_or(body);
         let is_start = action == "start-broadcast"
             || (action == "toggle-record" && !self.app.outputs.record_to_disk);
         if !is_start {
-            return self.route_actions("/api/v1/actions/output", body);
+            return self.route_actions("/api/v1/actions/output", forward);
         }
         // Per-request overrides merged over the stored configuration.
         let mut effective = self.program.clone();
@@ -612,7 +868,7 @@ impl ServerState {
             return (400, json!({ "error": e }));
         }
         if effective.inputs.is_empty() {
-            return self.route_actions("/api/v1/actions/output", body);
+            return self.route_actions("/api/v1/actions/output", forward);
         }
         let out = self.derive_program_out(action, effective.out.as_deref());
         let render_options = crate::program::render_options_from_json(obj);
@@ -642,7 +898,7 @@ impl ServerState {
         };
         self.program_render_count = self.program_render_count.saturating_add(1);
         self.last_program_render = Some(report.clone());
-        let (status, mut value) = self.route_actions("/api/v1/actions/output", body);
+        let (status, mut value) = self.route_actions("/api/v1/actions/output", forward);
         if status == 200 {
             if let Some(m) = value.as_object_mut() {
                 m.insert("programRender".into(), report);
@@ -1151,6 +1407,9 @@ impl ServerState {
         if clean == "/api/v1/multistream" {
             return self.post_multistream(body);
         }
+        if clean == "/api/v1/encoder-presets" {
+            return self.post_encoder_presets(body);
+        }
         if clean == "/api/v1/program/render" {
             let parsed: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
@@ -1465,6 +1724,7 @@ impl ServerState {
                         | "/api/v1/transition-bank"
                         | "/api/v1/pm/rpc"
                         | "/api/v1/multistream"
+                        | "/api/v1/encoder-presets"
                         | "/api/v1/program/render"
                         | "/api/v1/stinger/render"
                 );

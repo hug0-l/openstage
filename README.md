@@ -69,7 +69,8 @@ application.
 - [x] outputs / recording state model (`src/outputs.rs`: independent broadcast, record-to-disk,
   archive, ISO, real PNG snapshot files + recording history with explicit ms timestamps,
   single-active multistream destination, JSON export; WC-M-23/WC-M-24)
-- [ ] output pipeline (encoders, destinations, presets wiring)
+- [ ] output media pipeline (encoders); destination metadata, removal, encoder preset catalog and
+  keying panel are wired to `OutputState` / `ProgramConfig` / the Web GUI
 
 ## Hardware acceleration
 
@@ -110,8 +111,32 @@ explicit `encoder` is strict and `device` is NVENC numeric index or `any`.
   composited with alpha.
 - **Traditional Chinese UI**: the GUI language selector switches between English and 繁體中文
   (`zh-Hant`, persisted in `localStorage` key `openstage.gui.lang`; Chinese browser locales default
-  to Traditional Chinese). The translation layer covers navigation, Output Settings, destination
-  protocol/key fields, Studio Tools and keying hints; dynamic backend error strings remain in English.
+  to Traditional Chinese). The translation layer covers navigation, Output Settings (including the
+  destination editor and Add Destination modal), destination protocol/key fields, the Encoder
+  Presets dialog, Studio Tools, the Keying / Filters dialog and keying hints; dynamic backend error
+  and warning strings remain in English.
+- **Destination metadata, removal and Add Destination modal**: `add-destination` and
+  `update-destination` accept `name`, `encoding_preset`, `audio_track` (`mix`/`none`/`track:1..8`),
+  `audio_track_map` (`auto` or `1:0,2:1`), `bitrate_kbps`, `location`, `stream_delay_ms`,
+  `captions_cea608` and `add_to_multistream`; `remove-destination` removes a destination (and stops
+  the broadcast when it was active). `destinationEntries` in `/api/v1/state/outputs` and action
+  responses expose the metadata, preset snapshot, deterministic `estimatedMemoryMb` estimate and
+  derived `warnings`. The Output Settings detail editor saves these fields, and the Add
+  Destination modal offers the same fields with the add-to-multistream flag.
+- **Encoder preset catalog**: `GET /api/v1/encoder-presets` lists the own built-in presets
+  (formats, codecs, resolution, frame rate, bitrates, audio settings, estimated memory) plus
+  custom presets and the selected id; `POST /api/v1/encoder-presets` supports `list`, `select`,
+  `save` and `delete`. Custom presets persist to `encoder-presets.json` next to the settings file
+  (`OPENSTAGE_ENCODER_PRESETS_PATH` overrides) and destination snapshots sync on save/delete. The
+  Encoder Presets dialog includes a **Filter visible presets** search, editor, Use for destination,
+  Save preset, Save as new and Delete preset.
+- **Keying / Filters panel**: `POST /api/v1/actions/output` `configure-keying` stores chroma key
+  (color/similarity/blend/despill), luma key (threshold/tolerance/softness) and alpha passthrough
+  on a 0-based program layer (or appends a new layer when `layer` equals the current layer count
+  and `path` is supplied). Values persist in `ProgramConfig`, are exposed by `GET /api/v1/program`
+  (nested `keying` plus flattened fields), and are applied by program renders. The Keying / Filters
+  dialog is available from the Inspector Chroma tab and Studio Tools and includes Render preview.
+  Flattened chroma colors round-trip through the parser.
 
 ## License
 OpenStage source code is licensed under the Apache License 2.0 (see `LICENSE`). This is the

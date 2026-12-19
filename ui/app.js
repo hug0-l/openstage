@@ -95,6 +95,42 @@
     destKeyInput: $('dest-key-input'), destProtocolSelect: $('dest-protocol-select'), destProtocolHint: $('dest-protocol-hint'),
     uiLanguage: $('ui-language'),
     outputAddFocus: $('output-add-focus'), broadcastStop: $('broadcast-stop'),
+    openAddDestination: $('open-add-destination'), openEncoderPresets: $('open-encoder-presets'),
+    destEditForm: $('dest-edit-form'), destEditName: $('dest-edit-name'), destEditPreset: $('dest-edit-preset'),
+    destEditManagePresets: $('dest-edit-manage-presets'), destEditFormat: $('dest-edit-format'),
+    destEditAudioTrack: $('dest-edit-audio-track'), destEditAudioMap: $('dest-edit-audio-map'),
+    destEditBitrate: $('dest-edit-bitrate'), destEditLocation: $('dest-edit-location'),
+    destEditDelay: $('dest-edit-delay'), destEditMemory: $('dest-edit-memory'),
+    destEditCaptions: $('dest-edit-captions'), destEditMultistream: $('dest-edit-multistream'),
+    destEditWarnings: $('dest-edit-warnings'), destEditSave: $('dest-edit-save'), destEditRemove: $('dest-edit-remove'),
+    addDestDialog: $('add-destination-dialog'), addDestForm: $('add-destination-form'),
+    addDestName: $('add-dest-name'), addDestTarget: $('add-dest-target'), addDestKey: $('add-dest-key'),
+    addDestProtocol: $('add-dest-protocol'), addDestPreset: $('add-dest-preset'),
+    addDestAudioTrack: $('add-dest-audio-track'), addDestAudioMap: $('add-dest-audio-map'),
+    addDestBitrate: $('add-dest-bitrate'), addDestLocation: $('add-dest-location'), addDestDelay: $('add-dest-delay'),
+    addDestCaptions: $('add-dest-captions'), addDestMultistream: $('add-dest-multistream'), addDestSubmit: $('add-dest-submit'),
+    presetsDialog: $('encoder-presets-dialog'), presetFilterInput: $('preset-filter-input'), presetList: $('preset-list'),
+    presetCountLabel: $('preset-count-label'), presetSelectedLabel: $('preset-selected-label'), presetForm: $('preset-form'),
+    presetId: $('preset-id'), presetName: $('preset-name'), presetGroup: $('preset-group'), presetGroupList: $('preset-group-list'),
+    presetFormat: $('preset-format'), presetVideoCodec: $('preset-video-codec'), presetWidth: $('preset-width'),
+    presetHeight: $('preset-height'), presetFps: $('preset-fps'), presetBitrate: $('preset-bitrate'),
+    presetAudioCodec: $('preset-audio-codec'), presetAudioBitrate: $('preset-audio-bitrate'),
+    presetSampleRate: $('preset-sample-rate'), presetChannels: $('preset-channels'), presetNotes: $('preset-notes'),
+    presetUseBtn: $('preset-use-btn'), presetSaveAsBtn: $('preset-save-as-btn'), presetDeleteBtn: $('preset-delete-btn'),
+    presetFormHint: $('preset-form-hint'),
+    keyingDialog: $('keying-dialog'), keyingLayerSelect: $('keying-layer-select'), keyingNewPath: $('keying-new-path'),
+    keyingChromaEnabled: $('keying-chroma-enabled'), keyingChromaColor: $('keying-chroma-color'),
+    keyingChromaSimilarity: $('keying-chroma-similarity'), keyingChromaSimilarityNum: $('keying-chroma-similarity-num'),
+    keyingChromaBlend: $('keying-chroma-blend'), keyingChromaBlendNum: $('keying-chroma-blend-num'),
+    keyingChromaDespill: $('keying-chroma-despill'),
+    keyingLumaEnabled: $('keying-luma-enabled'), keyingLumaThreshold: $('keying-luma-threshold'),
+    keyingLumaThresholdNum: $('keying-luma-threshold-num'), keyingLumaTolerance: $('keying-luma-tolerance'),
+    keyingLumaToleranceNum: $('keying-luma-tolerance-num'), keyingLumaSoftness: $('keying-luma-softness'),
+    keyingLumaSoftnessNum: $('keying-luma-softness-num'), keyingAlphaPreserve: $('keying-alpha-preserve'),
+    keyingSummary: $('keying-summary'), keyingRenderOut: $('keying-render-out'),
+    keyingSaveBtn: $('keying-save-btn'), keyingClearBtn: $('keying-clear-btn'), keyingRenderBtn: $('keying-render-btn'),
+    keyingResult: $('keying-result'), inspOpenKeying: $('insp-open-keying'), studioOpenKeyingBtn: $('studio-open-keying-btn'),
+    studioKeyingSummary: $('studio-keying-summary'),
     recordToggle: $('record-toggle'), recordToggleLabel: $('record-toggle-label'),
     recordTimer: $('record-timer'), recordDetail: $('record-detail'),
     isoToggle: $('iso-toggle'), snapshotBtn: $('snapshot-btn'), snapshotDetail: $('snapshot-detail'),
@@ -251,7 +287,144 @@
     'Language and UI': '語言與介面',
     'Name:': '名稱：',
     'State:': '狀態：',
-    'Destination:': '目的地：'
+    'Destination:': '目的地：',
+    /* Output Settings advanced destination editor / Add Destination modal */
+    'Name': '名稱',
+    'Display name': '顯示名稱',
+    'Destination editor': '目的地編輯器',
+    'Add Destination…': '新增目的地…',
+    'Add Destination': '新增目的地',
+    'Close Add Destination': '關閉新增目的地',
+    'Encoder presets…': '編碼器預設集…',
+    'Presets…': '預設集…',
+    'Encoding preset': '編碼預設集',
+    'Output format:': '輸出格式：',
+    'Output format': '輸出格式',
+    'Audio track': '音訊軌',
+    'Audio track map': '音訊軌對應',
+    'Mix (program audio)': '混音（節目音訊）',
+    'Track 1': '音軌 1',
+    'Track 2': '音軌 2',
+    'Track 3': '音軌 3',
+    'Track 4': '音軌 4',
+    'Track 5': '音軌 5',
+    'Track 6': '音軌 6',
+    'Track 7': '音軌 7',
+    'Track 8': '音軌 8',
+    'None': '無',
+    'Bitrate (kbps)': '位元率（kbps）',
+    'Location': '位置',
+    'Optional file or archive location': '選填：檔案或封存位置',
+    'Stream delay (ms)': '串流延遲（毫秒）',
+    'Estimated memory usage:': '預估記憶體用量：',
+    'Estimated memory usage': '預估記憶體用量',
+    'Captions (CEA-608/708)': '字幕（CEA-608/708）',
+    'Add to multistream': '加入多目的地串流',
+    'Save changes': '儲存變更',
+    'Remove destination': '移除目的地',
+    'auto or 1:0,2:1': 'auto 或 1:0,2:1',
+    'Fields apply to this destination only. Presets manage codec, resolution and default bitrate; changes are stored in output state.':
+      '欄位僅套用於此目的地。預設集管理編碼、解析度與預設位元率；變更會儲存在輸出狀態。',
+    'Advanced fields are stored per destination; only one destination can be live at a time.':
+      '進階欄位依目的地個別儲存；同一時間僅能有一個目的地直播。',
+    'Cancel': '取消',
+    /* Encoder preset manager */
+    'Encoding': '編碼',
+    'Encoder Presets': '編碼器預設集',
+    'Close Encoder Presets': '關閉編碼器預設集',
+    'Encoder presets': '編碼器預設集',
+    'Selected: ': '已選取：',
+    'Filter visible presets': '篩選可見預設集',
+    'Preset editor': '預設集編輯器',
+    'Preset name': '預設集名稱',
+    'Group': '群組',
+    'Video codec': '視訊編碼',
+    'Frame rate': '影格率',
+    'Audio codec': '音訊編碼',
+    'Audio bitrate (kbps)': '音訊位元率（kbps）',
+    'Sample rate (Hz)': '取樣率（Hz）',
+    'Channels': '聲道數',
+    'Notes': '備註',
+    'Save preset': '儲存預設集',
+    'Save as new': '另存新預設集',
+    'Use for destination': '套用到目的地',
+    'Delete preset': '刪除預設集',
+    'Help': '說明',
+    'Preset editor values are validated by the local server. Built-in presets are read-only; Save as new creates a custom preset.':
+      '預設集編輯器的數值由本機伺服器驗證。內建預設集為唯讀；「另存新預設集」會建立自訂預設集。',
+    'Presets describe the output format, video codec, resolution, frame rate, video bitrate and audio settings for a destination. Use for destination applies the selected preset to the destination chosen in Output Settings. Deleting a custom preset never removes destinations; destinations using it show a warning until another preset is chosen.':
+      '預設集描述目的地的輸出格式、視訊編碼、解析度、影格率、視訊位元率與音訊設定。「套用到目的地」會將所選預設集套用至輸出設定中選取的目的地。刪除自訂預設集不會移除目的地；使用該預設集的目的地會顯示警告，直到選取其他預設集。',
+    'Filter visible presets narrows the list by name, group, codec, format or resolution.':
+      '「篩選可見預設集」會依名稱、群組、編碼、格式或解析度縮小清單範圍。',
+    'Built-in presets are read-only.': '內建預設集為唯讀。',
+    'Custom preset': '自訂預設集',
+    'Built-in preset': '內建預設集',
+    'Default': '預設',
+    'No presets match this filter.': '沒有符合此篩選條件的預設集。',
+    'Select a preset to edit.': '請選取要編輯的預設集。',
+    /* Keying / filters */
+    'Keying / Filters': '去背鍵控 / 濾鏡',
+    'Close Keying / Filters': '關閉去背鍵控 / 濾鏡',
+    'Program layer': '節目圖層',
+    'Layer path (new layer)': '圖層路徑（新圖層）',
+    'New layer…': '新圖層…',
+    'Chroma key': '色鍵去背',
+    'Enable chroma key': '啟用色鍵去背',
+    'Key color': '去背顏色',
+    'green, blue or #00FF00': 'green、blue 或 #00FF00',
+    'Similarity': '相似度',
+    'Blend': '混合',
+    'Despill': '去溢色',
+    'Luma key': '亮度去背',
+    'Enable luma key': '啟用亮度去背',
+    'Threshold': '閾值',
+    'Tolerance': '容差',
+    'Softness': '柔和度',
+    'Alpha': 'Alpha',
+    'Preserve source alpha': '保留來源 Alpha',
+    'Alpha passthrough keeps PNG/WebM transparency; chroma and luma keys apply alpha mattes in the program renderer.':
+      'Alpha 直通會保留 PNG/WebM 透明度；色鍵與亮度去背會在節目合成器中套用 Alpha 遮罩。',
+    'Current keying:': '目前去背設定：',
+    'Save keying': '儲存去背設定',
+    'Clear keying': '清除去背設定',
+    'Render preview': '輸出預覽',
+    'Selected: —': '已選取：—',
+    'Keying is stored in the program layer configuration and applied by the ffmpeg program compositor.':
+      '去背設定儲存在節目圖層設定中，並由 ffmpeg 節目合成器套用。',
+    'Open keying panel': '開啟去背面板',
+    'Configure chroma, luma and alpha keying for each program layer. Values are stored in the program configuration and applied by the compositor when a preview renders.':
+      '為每個節目圖層設定色鍵、亮度與 Alpha 去背。數值會儲存在節目設定中，並在輸出預覽時由合成器套用。',
+    'No keying configured.': '尚未設定去背。',
+    'No keying preview yet.': '尚未產出去背預覽。',
+    'No program layers configured.': '尚未設定節目圖層。',
+    'Program keying': '節目去背',
+    'No program layer is configured for this layer.': '此圖層尚未設定對應的節目圖層。',
+    'No keying (pass-through)': '無去背（直通）',
+    'Chroma': '色鍵',
+    'Luma': '亮度',
+    'Alpha passthrough': '保留 Alpha',
+    'Configure program inputs first.': '請先設定節目輸入。',
+    'Enter an output path for the keyed preview.': '請輸入去背預覽的輸出路徑。',
+    'No program layers to preview.': '沒有可預覽的節目圖層。',
+    'Keying cleared (pass-through).': '已清除去背設定（直通）。',
+    'Keying saved.': '已儲存去背設定。',
+    'No warnings.': '沒有警告。',
+    'Selected': '已選取',
+    'Destination updated.': '已更新目的地。',
+    'Destination removed.': '已移除目的地。',
+    'Preset saved: ': '已儲存預設集：',
+    'Preset deleted.': '已刪除預設集。',
+    'Preset applied to destination: ': '已將預設集套用到目的地：',
+    'Preset selected: ': '已選取預設集：',
+    'Built-in presets cannot be deleted.': '內建預設集無法刪除。',
+    'Enter a layer path for the new layer.': '請輸入新圖層的路徑。',
+    'Keyed preview rendered: ': '已產出去背預覽：',
+    'Encoding preset:': '編碼預設集：',
+    'Bitrate:': '位元率：',
+    'Estimated memory:': '預估記憶體：',
+    'Preset name is required.': '請輸入預設集名稱。',
+    'Missing from catalog': '目錄中找不到',
+    'Chroma / Video Filters': '色鍵 / 視訊濾鏡'
   };
 
   function detectLanguage() {
@@ -316,6 +489,7 @@
   var state = {
     stats: null, latency: null, outputs: null, streaming: null, speedtest: null, settings: null,
     study: { meters: null, avSync: null, transitionBank: null, multistream: null, program: null },
+    encoderPresets: null,
     online: false, everConnected: false, lastError: null
   };
   var speedDurations = Object.assign({}, DEFAULT_SPEEDS);
@@ -328,6 +502,9 @@
     monitorLayout: 'both',
     highlightBorder: false,
     selectedDestination: null,
+    selectedPresetId: null,
+    presetFilter: '',
+    keyingLayer: 0,
     prefsPage: 'general',
     updateCheck: null
   };
@@ -1059,6 +1236,9 @@
     if (name === 'about') return el.aboutDialog;
     if (name === 'recordings') return el.recordingsDialog;
     if (name === 'studio-tools') return el.studioDialog;
+    if (name === 'add-destination') return el.addDestDialog;
+    if (name === 'encoder-presets') return el.presetsDialog;
+    if (name === 'keying') return el.keyingDialog;
     return null;
   }
 
@@ -1076,6 +1256,12 @@
       renderRecordings();
     } else if (name === 'studio-tools') {
       renderStudioTools();
+    } else if (name === 'add-destination') {
+      renderAddDestinationDialog();
+    } else if (name === 'encoder-presets') {
+      renderEncoderPresetsDialog();
+    } else if (name === 'keying') {
+      renderKeyingDialog();
     }
     if (typeof dlg.showModal === 'function') {
       if (!dlg.open) dlg.showModal();
@@ -1452,8 +1638,17 @@
       }
       html += propRows(rows);
       html += '<p class="panel-note">' + (matched.length
-        ? 'Chroma-key values stored on this asset. This build previews the source media without applying a key.'
-        : 'No chroma-key attributes are stored on this asset, so no key configuration is recorded in the document.') + '</p>';
+        ? 'Chroma-key attributes stored on this asset are listed above. Use the keying panel to configure chroma, luma or alpha keying for program layers.'
+        : 'No chroma-key attributes are stored on this asset; use the keying panel to configure chroma, luma or alpha keying for program layers.') + '</p>';
+      var keyStatus = layerKeyingStatus(ui.selectedLayer);
+      var keyLine;
+      if (keyStatus) {
+        keyLine = '#' + (ui.selectedLayer + 1) + ' · ' + baseName(keyStatus.path || '') + ' — ' + keyStatus.summary;
+      } else {
+        keyLine = programInputs().length ? t('No program layer is configured for this layer.') : t('No program layers configured.');
+      }
+      html += '<div class="prop-group-label">' + esc(t('Program keying')) + '</div>' +
+        '<p class="panel-note" id="insp-keying-status">' + esc(keyLine) + '</p>';
     } else if (name === 'motion') {
       var speed = stats.transitionSpeed || 'normal';
       if (tag) tag.textContent = matched.length ? (matched.length + ' motion attr' + (matched.length === 1 ? '' : 's')) : 'transition state';
@@ -1706,15 +1901,108 @@
     }
   }
 
+  /* ---------- encoder presets / destination metadata helpers ---------- */
+
+  function presetCatalog() {
+    var cat = state.encoderPresets;
+    return (cat && Array.isArray(cat.presets)) ? cat : { presets: [], selected: '', groups: [], formats: [], videoCodecs: [], audioCodecs: [] };
+  }
+
+  function presetById(id) {
+    var list = presetCatalog().presets;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  function fillPresetSelect(select, selectedId) {
+    if (!select) return;
+    var cat = presetCatalog();
+    var sig = cat.presets.map(function (p) { return p.id + '|' + p.name + '|' + p.builtin; }).join(';');
+    if (select.getAttribute('data-preset-sig') !== sig) {
+      var html = cat.presets.map(function (p) {
+        return '<option value="' + esc(p.id) + '">' + esc(p.name) + (p.builtin ? '' : ' · ' + t('Custom preset')) + '</option>';
+      }).join('');
+      if (!html) html = '<option value="">' + esc(t('No presets match this filter.')) + '</option>';
+      setHtml(select, html);
+      select.setAttribute('data-preset-sig', sig);
+    }
+    if (selectedId) {
+      var found = false;
+      for (var i = 0; i < select.options.length; i++) if (select.options[i].value === selectedId) { found = true; break; }
+      if (!found) {
+        var miss = document.createElement('option');
+        miss.value = selectedId;
+        miss.textContent = selectedId + ' · ' + t('Missing from catalog');
+        select.appendChild(miss);
+      }
+      setVal(select, selectedId);
+    }
+  }
+
+  function destinationEntries() {
+    var out = state.outputs || {};
+    var entries = Array.isArray(out.destinationEntries) ? out.destinationEntries : [];
+    var map = {};
+    for (var i = 0; i < entries.length; i++) if (entries[i] && entries[i].destination) map[entries[i].destination] = entries[i];
+    return map;
+  }
+
+  function fallbackEntry(dest) {
+    return {
+      destination: dest, target: dest, streamKey: '', protocol: 'custom', name: '', displayName: dest,
+      encodingPreset: '', encodingPresetName: '', outputFormat: '', audioTrack: 'mix', audioTrackMap: 'auto',
+      bitrateKbps: 6000, location: '', streamDelayMs: 0, captionsCea608: false, addToMultistream: true,
+      estimatedMemoryMb: 0, warnings: []
+    };
+  }
+
+  function renderDestinationEditor(sel, entry) {
+    var form = el.destEditForm;
+    if (!form) return;
+    if (!sel || !entry) {
+      form.hidden = true;
+      form.removeAttribute('data-destination');
+      return;
+    }
+    form.hidden = false;
+    form.setAttribute('data-destination', sel);
+    setVal(el.destEditName, entry.name || '');
+    fillPresetSelect(el.destEditPreset, entry.encodingPreset || '');
+    setText(el.destEditFormat, (entry.outputFormat || 'mp4').toUpperCase() + ' · ' + (entry.encodingPresetName || entry.encodingPreset || '—'));
+    var track = entry.audioTrack || 'mix';
+    var hasTrack = false;
+    for (var i = 0; i < el.destEditAudioTrack.options.length; i++) {
+      if (el.destEditAudioTrack.options[i].value === track) { hasTrack = true; break; }
+    }
+    if (!hasTrack) {
+      var opt = document.createElement('option');
+      opt.value = track;
+      opt.textContent = track;
+      el.destEditAudioTrack.appendChild(opt);
+    }
+    setVal(el.destEditAudioTrack, track);
+    setVal(el.destEditAudioMap, entry.audioTrackMap || 'auto');
+    setVal(el.destEditBitrate, String(entry.bitrateKbps != null ? entry.bitrateKbps : 6000));
+    setVal(el.destEditLocation, entry.location || '');
+    setVal(el.destEditDelay, String(entry.streamDelayMs != null ? entry.streamDelayMs : 0));
+    setText(el.destEditMemory, (entry.estimatedMemoryMb != null ? entry.estimatedMemoryMb : 0) + ' MB');
+    setChk(el.destEditCaptions, !!entry.captionsCea608);
+    setChk(el.destEditMultistream, entry.addToMultistream !== false);
+    var warnings = Array.isArray(entry.warnings) ? entry.warnings : [];
+    setHtml(el.destEditWarnings, warnings.length
+      ? warnings.map(function (w) {
+          return '<div class="dest-warning-row"><span class="dest-warning-dot" aria-hidden="true"></span><span>' + esc(w) + '</span></div>';
+        }).join('')
+      : '<div class="dest-warning-ok">' + esc(t('No warnings.')) + '</div>');
+  }
+
   function renderOutputs() {
     var out = state.outputs;
     if (!out) return;
     var broadcast = !!out.broadcast;
     var activeDest = out.activeDestination || null;
     var dests = Array.isArray(out.destinations) ? out.destinations : [];
-    var entryByDest = {};
-    var entries = Array.isArray(out.destinationEntries) ? out.destinationEntries : [];
-    for (var di = 0; di < entries.length; di++) { if (entries[di] && entries[di].destination) entryByDest[entries[di].destination] = entries[di]; }
+    var entryByDest = destinationEntries();
     if (ui.selectedDestination != null && dests.indexOf(ui.selectedDestination) === -1) ui.selectedDestination = null;
     var selected = ui.selectedDestination;
 
@@ -1727,9 +2015,12 @@
           var isActive = broadcast && activeDest === dest;
           var isSel = selected === dest;
           var cls = 'dest-row' + (isActive ? ' is-active' : '') + (isSel ? ' is-selected' : '');
+          var ent = entryByDest[dest];
+          var label = (ent && ent.name) ? ent.name : dest;
+          var sub = (ent && ent.name) ? (ent.target || dest) : '';
           return '<button class="' + cls + '" type="button" data-action="select-destination" data-destination="' + esc(dest) + '" aria-pressed="' + (isSel ? 'true' : 'false') + '" title="' + esc(dest) + '">' +
             '<span class="dest-status" aria-hidden="true"></span>' +
-            '<span class="dest-name">' + esc(dest) + '</span>' +
+            '<span class="dest-name">' + esc(label) + (sub ? '<span class="dest-row-sub">' + esc(sub) + '</span>' : '') + '</span>' +
             (isActive ? '<span class="dest-live-tag">Live</span>' : '') +
           '</button>';
         }).join('')
@@ -1748,13 +2039,18 @@
       var actionBtn = selActive
         ? '<button class="btn btn-danger-ghost" type="button" data-action="stop-broadcast">Stop broadcast</button>'
         : '<button class="btn btn-primary" type="button" data-action="start-broadcast" data-destination="' + esc(selected) + '">Start broadcast</button>';
-      var selEntry = entryByDest[selected] || { destination: selected, target: selected, streamKey: '', protocol: '' };
+      var selEntry = entryByDest[selected] || fallbackEntry(selected);
       var keyText = selEntry.streamKey ? '•••••••• (set)' : 'none';
+      var memoryText = (selEntry.estimatedMemoryMb != null ? selEntry.estimatedMemoryMb : 0) + ' MB';
       var detailHtml =
-        '<div class="prop-row"><span class="prop-label">Name:</span><span class="prop-value" title="' + esc(selected) + '">' + esc(selected) + '</span></div>' +
+        '<div class="prop-row"><span class="prop-label">Name:</span><span class="prop-value" title="' + esc(selected) + '">' + esc((selEntry && selEntry.name) || selected) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Target:</span><span class="prop-value prop-mono" title="' + esc(selEntry.target || '') + '">' + esc(selEntry.target || '') + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Stream key:</span><span class="prop-value prop-mono">' + esc(keyText) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Protocol:</span><span class="prop-value prop-mono">' + esc((selEntry.protocol || 'custom').toUpperCase()) + '</span></div>' +
+        '<div class="prop-row"><span class="prop-label">Encoding preset:</span><span class="prop-value" title="' + esc(selEntry.encodingPresetName || '') + '">' + esc(selEntry.encodingPresetName || '—') + '</span></div>' +
+        '<div class="prop-row"><span class="prop-label">Output format:</span><span class="prop-value prop-mono">' + esc(String(selEntry.outputFormat || '—').toUpperCase()) + '</span></div>' +
+        '<div class="prop-row"><span class="prop-label">Bitrate:</span><span class="prop-value prop-mono">' + esc((selEntry.bitrateKbps != null ? selEntry.bitrateKbps : '—') + ' kbps') + '</span></div>' +
+        '<div class="prop-row"><span class="prop-label">Estimated memory:</span><span class="prop-value prop-mono">' + esc(memoryText) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Destination:</span><span class="prop-value prop-mono" title="' + esc(selected) + '">' + esc(selected) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">State:</span><span class="dest-state ' + stateClass + '">' + esc(stateText) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Active output:</span><span class="prop-value prop-mono">' + esc(activeDest || 'none') + '</span></div>' +
@@ -1762,6 +2058,7 @@
         (broadcast && activeDest && !selActive ? '<p class="field-hint">Broadcast is live on ' + esc(activeDest) + '; starting here replaces it (single active output).</p>' : '');
       setHtml(el.destDetail, detailHtml);
     }
+    renderDestinationEditor(selInList ? selected : null, selInList ? (entryByDest[selected] || fallbackEntry(selected)) : null);
 
     el.broadcastStop.disabled = !broadcast;
     el.broadcastStop.classList.toggle('is-armed', broadcast);
@@ -2100,7 +2397,8 @@
         getJson('/api/v1/av-sync'),
         getJson('/api/v1/transition-bank'),
         getJson('/api/v1/multistream'),
-        getJson('/api/v1/program')
+        getJson('/api/v1/program'),
+        getJson('/api/v1/encoder-presets')
       ]);
       state.stats = results[0];
       state.latency = results[1];
@@ -2113,6 +2411,7 @@
       state.study.transitionBank = results[8];
       state.study.multistream = results[9];
       state.study.program = results[10];
+      state.encoderPresets = results[11] || state.encoderPresets;
       if (!state.online && state.everConnected) logEvent('ok', 'State feed reconnected');
       else if (!state.everConnected) logEvent('ok', 'Connected to the local state feed');
       state.online = true;
@@ -2457,6 +2756,607 @@
       toast(t('Destination added: ') + dest, 'ok');
     }
     await poll();
+  }
+
+  /* ---------- destination metadata editing / add destination modal ---------- */
+
+  async function onUpdateDestination() {
+    var form = el.destEditForm;
+    var dest = form && form.getAttribute('data-destination');
+    if (!dest) return;
+    var payload = {
+      action: 'update-destination',
+      destination: dest,
+      name: el.destEditName.value.trim(),
+      audio_track: el.destEditAudioTrack.value || 'mix',
+      audio_track_map: (el.destEditAudioMap.value || '').trim() || 'auto',
+      location: el.destEditLocation.value.trim(),
+      captions_cea608: !!el.destEditCaptions.checked,
+      add_to_multistream: !!el.destEditMultistream.checked
+    };
+    if (el.destEditPreset.value) payload.encoding_preset = el.destEditPreset.value;
+    var bitrateRaw = String(el.destEditBitrate.value == null ? '' : el.destEditBitrate.value).trim();
+    if (bitrateRaw !== '') payload.bitrate_kbps = Number(bitrateRaw);
+    var delayRaw = String(el.destEditDelay.value == null ? '' : el.destEditDelay.value).trim();
+    if (delayRaw !== '') payload.stream_delay_ms = Number(delayRaw);
+    if (el.destEditSave) el.destEditSave.disabled = true;
+    var data = await act('output', payload);
+    if (el.destEditSave) el.destEditSave.disabled = false;
+    if (data) {
+      if (data.outputs) state.outputs = data.outputs;
+      toast(t('Destination updated.'), 'ok');
+    }
+    await poll();
+  }
+
+  async function onRemoveDestination() {
+    var form = el.destEditForm;
+    var dest = form && form.getAttribute('data-destination');
+    if (!dest) return;
+    var ok = true;
+    try {
+      if (typeof window.confirm === 'function') ok = window.confirm('Remove destination "' + dest + '"?');
+    } catch (err) { ok = true; }
+    if (!ok) return;
+    var data = await act('output', { action: 'remove-destination', destination: dest });
+    if (data) {
+      if (data.outputs) state.outputs = data.outputs;
+      if (ui.selectedDestination === dest) ui.selectedDestination = null;
+      toast(t('Destination removed.'), 'ok');
+    }
+    await poll();
+  }
+
+  function addDestinationPresetDefaults() {
+    var p = presetById(el.addDestPreset ? el.addDestPreset.value : '');
+    if (p && el.addDestBitrate) el.addDestBitrate.value = String(p.bitrateKbps);
+  }
+
+  function renderAddDestinationDialog() {
+    fillPresetSelect(el.addDestPreset, null);
+    if (el.addDestPreset && !el.addDestPreset.getAttribute('data-initialized')) {
+      el.addDestPreset.setAttribute('data-initialized', '1');
+      var cat = presetCatalog();
+      var pick = (cat.selected && presetById(cat.selected)) ? cat.selected : ((cat.presets[0] && cat.presets[0].id) || '');
+      if (pick) el.addDestPreset.value = pick;
+      addDestinationPresetDefaults();
+    }
+  }
+
+  function openAddDestinationDialog() {
+    if (el.addDestForm && typeof el.addDestForm.reset === 'function') el.addDestForm.reset();
+    if (el.addDestProtocol) el.addDestProtocol.value = 'auto';
+    if (el.addDestAudioTrack) el.addDestAudioTrack.value = 'mix';
+    if (el.addDestAudioMap) el.addDestAudioMap.value = 'auto';
+    if (el.addDestDelay) el.addDestDelay.value = '0';
+    if (el.addDestMultistream) el.addDestMultistream.checked = true;
+    if (el.addDestCaptions) el.addDestCaptions.checked = false;
+    if (el.addDestPreset) el.addDestPreset.removeAttribute('data-initialized');
+    renderAddDestinationDialog();
+    openDialog('add-destination');
+    if (el.addDestTarget) el.addDestTarget.focus();
+  }
+
+  async function onAddDestinationSubmit(ev) {
+    ev.preventDefault();
+    var target = el.addDestTarget.value.trim();
+    if (!target) {
+      toast(t('Enter a stream target first.'), 'error');
+      el.addDestTarget.focus();
+      return;
+    }
+    var payload = { action: 'add-destination', target: target };
+    var key = el.addDestKey.value.trim();
+    if (key) payload.stream_key = key;
+    if (el.addDestProtocol.value && el.addDestProtocol.value !== 'auto') payload.protocol = el.addDestProtocol.value;
+    var name = el.addDestName.value.trim();
+    if (name) payload.name = name;
+    if (el.addDestPreset.value) payload.encoding_preset = el.addDestPreset.value;
+    payload.audio_track = el.addDestAudioTrack.value || 'mix';
+    payload.audio_track_map = (el.addDestAudioMap.value || '').trim() || 'auto';
+    var bitrateRaw = String(el.addDestBitrate.value == null ? '' : el.addDestBitrate.value).trim();
+    if (bitrateRaw !== '') payload.bitrate_kbps = Number(bitrateRaw);
+    payload.location = el.addDestLocation.value.trim();
+    var delayRaw = String(el.addDestDelay.value == null ? '' : el.addDestDelay.value).trim();
+    if (delayRaw !== '') payload.stream_delay_ms = Number(delayRaw);
+    payload.captions_cea608 = !!el.addDestCaptions.checked;
+    payload.add_to_multistream = !!el.addDestMultistream.checked;
+    if (el.addDestSubmit) el.addDestSubmit.disabled = true;
+    var data = await act('output', payload);
+    if (el.addDestSubmit) el.addDestSubmit.disabled = false;
+    if (data) {
+      var dest = data.destination || target;
+      ui.selectedDestination = dest;
+      if (data.outputs) state.outputs = data.outputs;
+      toast(t('Destination added: ') + dest, 'ok');
+      closeDialog(el.addDestDialog);
+    }
+    await poll();
+  }
+
+  /* ---------- encoder preset manager ---------- */
+
+  function fillGroupDatalist(currentGroup) {
+    if (!el.presetGroupList) return;
+    var groups = (presetCatalog().groups || []).slice();
+    if (currentGroup && groups.indexOf(currentGroup) === -1) groups.push(currentGroup);
+    setHtml(el.presetGroupList, groups.map(function (g) { return '<option value="' + esc(g) + '"></option>'; }).join(''));
+  }
+
+  function fillPresetEditor(preset) {
+    if (!preset) return;
+    if (el.presetId) el.presetId.value = preset.builtin ? '' : preset.id;
+    setVal(el.presetName, preset.name || '');
+    setVal(el.presetGroup, preset.group || 'Custom');
+    setVal(el.presetFormat, preset.format || 'mp4');
+    setVal(el.presetVideoCodec, preset.videoCodec || 'h264');
+    setVal(el.presetWidth, String(preset.width != null ? preset.width : 1920));
+    setVal(el.presetHeight, String(preset.height != null ? preset.height : 1080));
+    setVal(el.presetFps, String(preset.fps != null ? preset.fps : 30));
+    setVal(el.presetBitrate, String(preset.bitrateKbps != null ? preset.bitrateKbps : 4500));
+    setVal(el.presetAudioCodec, preset.audioCodec || 'aac');
+    setVal(el.presetAudioBitrate, String(preset.audioBitrateKbps != null ? preset.audioBitrateKbps : 128));
+    setVal(el.presetSampleRate, String(preset.audioSampleRate != null ? preset.audioSampleRate : 48000));
+    setVal(el.presetChannels, String(preset.audioChannels != null ? preset.audioChannels : 2));
+    setVal(el.presetNotes, preset.notes || '');
+    fillGroupDatalist(preset.group);
+    if (el.presetSelectedLabel) {
+      el.presetSelectedLabel.textContent = (el.presetSelectedLabel.getAttribute('data-prefix') || t('Selected: ')) + preset.name + ' · ' + (preset.builtin ? t('Built-in preset') : t('Custom preset'));
+    }
+    if (el.presetFormHint) {
+      el.presetFormHint.textContent = preset.builtin ? t('Built-in presets are read-only.') : '';
+    }
+  }
+
+  function renderPresetList() {
+    if (!el.presetList) return;
+    var cat = presetCatalog();
+    var q = String(ui.presetFilter || '').trim().toLowerCase();
+    var visible = cat.presets.filter(function (p) {
+      if (!q) return true;
+      var hay = [
+        p.id, p.name, p.group, p.format, p.videoCodec, p.audioCodec,
+        (p.width || 0) + 'x' + (p.height || 0), (p.fps || 0) + ' fps',
+        (p.bitrateKbps || 0) + ' kbps', p.builtin ? 'builtin built-in' : 'custom',
+        p.notes || ''
+      ].join(' ').toLowerCase();
+      return hay.indexOf(q) !== -1;
+    });
+    if (el.presetCountLabel) el.presetCountLabel.textContent = visible.length + ' / ' + cat.presets.length;
+    if (!visible.length) {
+      setHtml(el.presetList, '<p class="empty-note">' + esc(t('No presets match this filter.')) + '</p>');
+      return;
+    }
+    setHtml(el.presetList, visible.map(function (p) {
+      var selected = ui.selectedPresetId === p.id;
+      var current = cat.selected === p.id;
+      var cls = 'preset-row' + (selected ? ' is-selected' : '') + (current ? ' is-current' : '');
+      return '<button class="' + cls + '" type="button" role="option" aria-selected="' + (selected ? 'true' : 'false') + '" data-action="edit-preset" data-preset-id="' + esc(p.id) + '">' +
+        '<span class="preset-row-head">' +
+          '<span class="preset-row-name">' + esc(p.name) + '</span>' +
+          '<span class="preset-badge' + (p.builtin ? '' : ' is-custom') + '">' + esc(p.builtin ? t('Built-in preset') : t('Custom preset')) + '</span>' +
+          (current ? '<span class="preset-badge is-default">' + esc(t('Selected')) + '</span>' : '') +
+        '</span>' +
+        '<span class="preset-row-meta">' + esc(
+          (p.id || '') + ' · ' + (p.group || '') + ' · ' + ((p.width || 0) + 'x' + (p.height || 0)) + ' @ ' + (p.fps || 0) + ' fps · ' +
+          (p.bitrateKbps || 0) + ' kbps · ' + String(p.videoCodec || '').toUpperCase() + '/' + String(p.audioCodec || '').toUpperCase() +
+          ' · ' + String(p.format || '').toUpperCase() + ' · ' + (p.estimatedMemoryMb != null ? p.estimatedMemoryMb : 0) + ' MB'
+        ) + '</span>' +
+      '</button>';
+    }).join(''));
+  }
+
+  function renderEncoderPresetsDialog() {
+    if (!el.presetsDialog) return;
+    var cat = presetCatalog();
+    var pick = ui.selectedPresetId ? presetById(ui.selectedPresetId) : null;
+    if (!pick) {
+      pick = (cat.selected && presetById(cat.selected)) ? presetById(cat.selected) : (cat.presets[0] || null);
+      ui.selectedPresetId = pick ? pick.id : null;
+    }
+    if (el.presetFilterInput) setVal(el.presetFilterInput, ui.presetFilter || '');
+    if (pick) {
+      fillPresetEditor(pick);
+      if (el.presetSelectedLabel) el.presetSelectedLabel.setAttribute('data-prefix', t('Selected: '));
+    } else if (el.presetSelectedLabel) {
+      el.presetSelectedLabel.textContent = t('Selected: ') + '—';
+    }
+    renderPresetList();
+  }
+
+  function collectPresetForm() {
+    var num = function (input, fallback) {
+      var raw = input && input.value != null ? String(input.value).trim() : '';
+      if (raw === '') return fallback;
+      var n = Number(raw);
+      return isFinite(n) ? n : fallback;
+    };
+    return {
+      name: (el.presetName.value || '').trim(),
+      group: (el.presetGroup.value || '').trim() || 'Custom',
+      format: el.presetFormat.value || 'mp4',
+      video_codec: el.presetVideoCodec.value || 'h264',
+      width: num(el.presetWidth, 1920),
+      height: num(el.presetHeight, 1080),
+      fps: num(el.presetFps, 30),
+      bitrate_kbps: num(el.presetBitrate, 4500),
+      audio_codec: el.presetAudioCodec.value || 'aac',
+      audio_bitrate_kbps: num(el.presetAudioBitrate, 128),
+      audio_sample_rate: num(el.presetSampleRate, 48000),
+      audio_channels: num(el.presetChannels, 2),
+      notes: (el.presetNotes.value || '').trim()
+    };
+  }
+
+  async function savePresetForm(asNew) {
+    var payload = collectPresetForm();
+    payload.action = 'save';
+    if (!payload.name) {
+      toast(t('Preset name is required.'), 'error');
+      if (el.presetName) el.presetName.focus();
+      return;
+    }
+    if (!asNew && el.presetId.value) payload.id = el.presetId.value;
+    var data = await postJson('/api/v1/encoder-presets', payload);
+    if (data) {
+      state.encoderPresets = data;
+      if (data.outputs) state.outputs = data.outputs;
+      ui.selectedPresetId = data.preset ? data.preset.id : ui.selectedPresetId;
+      renderEncoderPresetsDialog();
+      toast(t('Preset saved: ') + (data.preset && data.preset.name ? data.preset.name : payload.name), 'ok');
+      await poll();
+    }
+  }
+
+  async function onPresetDelete() {
+    var id = el.presetId.value;
+    if (!id) {
+      toast(t('Built-in presets cannot be deleted.'), 'error');
+      return;
+    }
+    var data = await postJson('/api/v1/encoder-presets', { action: 'delete', id: id });
+    if (data) {
+      state.encoderPresets = data;
+      if (data.outputs) state.outputs = data.outputs;
+      ui.selectedPresetId = data.selected || null;
+      renderEncoderPresetsDialog();
+      toast(t('Preset deleted.'), 'ok');
+      await poll();
+    }
+  }
+
+  async function onPresetUse() {
+    var id = ui.selectedPresetId || el.presetId.value;
+    if (!id) return;
+    var data = await postJson('/api/v1/encoder-presets', { action: 'select', id: id });
+    if (!data) return;
+    state.encoderPresets = data;
+    if (data.outputs) state.outputs = data.outputs;
+    var presetName = data.preset ? data.preset.name : id;
+    if (ui.selectedDestination) {
+      var upd = await act('output', { action: 'update-destination', destination: ui.selectedDestination, encoding_preset: id });
+      if (upd) {
+        if (upd.outputs) state.outputs = upd.outputs;
+        toast(t('Preset applied to destination: ') + presetName, 'ok');
+      }
+    } else {
+      toast(t('Preset selected: ') + presetName, 'ok');
+    }
+    await poll();
+    renderEncoderPresetsDialog();
+  }
+
+  /* ---------- program keying / filters ---------- */
+
+  function programInputs() {
+    var prog = state.study && state.study.program;
+    var cfg = prog && prog.config;
+    return (cfg && Array.isArray(cfg.inputs)) ? cfg.inputs : [];
+  }
+
+  function programConfig() {
+    var prog = state.study && state.study.program;
+    return (prog && prog.config) ? prog.config : null;
+  }
+
+  function keyingFromInput(input) {
+    if (!input) return { chroma: null, luma: null, preserveAlpha: false };
+    var k = input.keying;
+    if (k && typeof k === 'object') {
+      return {
+        chroma: k.chroma ? {
+          color: k.chroma.color || 'green',
+          similarity: k.chroma.similarity != null ? Number(k.chroma.similarity) : 0.3,
+          blend: k.chroma.blend != null ? Number(k.chroma.blend) : 0.1,
+          despill: k.chroma.despill !== false
+        } : null,
+        luma: k.luma ? {
+          threshold: k.luma.threshold != null ? Number(k.luma.threshold) : 0.1,
+          tolerance: k.luma.tolerance != null ? Number(k.luma.tolerance) : 0.1,
+          softness: k.luma.softness != null ? Number(k.luma.softness) : 0
+        } : null,
+        preserveAlpha: !!k.preserveAlpha
+      };
+    }
+    var out = { chroma: null, luma: null, preserveAlpha: !!input.preserve_alpha };
+    if (input.chroma_key && input.chroma_key !== false) {
+      out.chroma = {
+        color: input.key_color || 'green',
+        similarity: input.key_similarity != null ? Number(input.key_similarity) : 0.3,
+        blend: input.key_blend != null ? Number(input.key_blend) : 0.1,
+        despill: input.key_despill !== false
+      };
+    }
+    if (input.luma_key && input.luma_key !== false) {
+      var lk = typeof input.luma_key === 'object' ? input.luma_key : {};
+      out.luma = {
+        threshold: lk.threshold != null ? Number(lk.threshold) : 0.1,
+        tolerance: lk.tolerance != null ? Number(lk.tolerance) : 0.1,
+        softness: lk.softness != null ? Number(lk.softness) : 0
+      };
+    }
+    return out;
+  }
+
+  function keyingSummaryText(keying) {
+    if (!keying) return t('No keying (pass-through)');
+    var parts = [];
+    if (keying.chroma) {
+      parts.push(t('Chroma key') + ' ' + keying.chroma.color + ' · ' + t('Similarity') + ' ' +
+        Number(keying.chroma.similarity).toFixed(2) + ' · ' + t('Blend') + ' ' + Number(keying.chroma.blend).toFixed(2) +
+        (keying.chroma.despill ? ' · ' + t('Despill') : ''));
+    }
+    if (keying.luma) {
+      parts.push(t('Luma key') + ' ' + t('Threshold') + ' ' + Number(keying.luma.threshold).toFixed(2) + ' · ' +
+        t('Tolerance') + ' ' + Number(keying.luma.tolerance).toFixed(2) + ' · ' +
+        t('Softness') + ' ' + Number(keying.luma.softness).toFixed(2));
+    }
+    if (keying.preserveAlpha) parts.push(t('Alpha passthrough'));
+    return parts.length ? parts.join(' | ') : t('No keying (pass-through)');
+  }
+
+  function layerKeyingStatus(index) {
+    var inputs = programInputs();
+    if (index < 0 || index >= inputs.length) return null;
+    var k = keyingFromInput(inputs[index]);
+    return { path: inputs[index].path || '', keying: k, summary: keyingSummaryText(k) };
+  }
+
+  function populateKeyingLayerSelect(selectedValue) {
+    if (!el.keyingLayerSelect) return;
+    var inputs = programInputs();
+    var html = inputs.map(function (inp, i) {
+      return '<option value="' + i + '">' + esc('#' + (i + 1) + ' · ' + baseName(inp.path || '') + ' — ' + keyingSummaryText(keyingFromInput(inp))) + '</option>';
+    }).join('');
+    html += '<option value="new">' + esc(t('New layer…')) + '</option>';
+    setHtml(el.keyingLayerSelect, html);
+    setVal(el.keyingLayerSelect, String(selectedValue));
+  }
+
+  function setRangePair(rangeEl, numEl, value) {
+    var v = Number(value);
+    if (!isFinite(v)) v = 0;
+    v = Math.max(0, Math.min(1, v));
+    setVal(rangeEl, String(v));
+    setVal(numEl, v.toFixed(2));
+  }
+
+  function applyKeyingToForm(k, isNew) {
+    var chroma = k && k.chroma ? k.chroma : null;
+    var luma = k && k.luma ? k.luma : null;
+    if (el.keyingChromaEnabled) el.keyingChromaEnabled.checked = !!chroma;
+    setVal(el.keyingChromaColor, chroma ? chroma.color : 'green');
+    setRangePair(el.keyingChromaSimilarity, el.keyingChromaSimilarityNum, chroma ? chroma.similarity : 0.3);
+    setRangePair(el.keyingChromaBlend, el.keyingChromaBlendNum, chroma ? chroma.blend : 0.1);
+    if (el.keyingChromaDespill) el.keyingChromaDespill.checked = chroma ? chroma.despill !== false : true;
+    if (el.keyingLumaEnabled) el.keyingLumaEnabled.checked = !!luma;
+    setRangePair(el.keyingLumaThreshold, el.keyingLumaThresholdNum, luma ? luma.threshold : 0.1);
+    setRangePair(el.keyingLumaTolerance, el.keyingLumaToleranceNum, luma ? luma.tolerance : 0.1);
+    setRangePair(el.keyingLumaSoftness, el.keyingLumaSoftnessNum, luma ? luma.softness : 0);
+    if (el.keyingAlphaPreserve) el.keyingAlphaPreserve.checked = !!(k && k.preserveAlpha);
+    if (el.keyingNewPath) el.keyingNewPath.disabled = !isNew;
+  }
+
+  function fillKeyingForm(layerValue) {
+    var isNew = layerValue === 'new';
+    var inputs = programInputs();
+    if (isNew) {
+      applyKeyingToForm(null, true);
+      if (el.keyingSummary) setText(el.keyingSummary, t('No keying (pass-through)'));
+      return;
+    }
+    var idx = Number(layerValue);
+    var inp = inputs[idx];
+    if (!inp) {
+      applyKeyingToForm(null, true);
+      if (el.keyingSummary) setText(el.keyingSummary, t('No program layers configured.'));
+      return;
+    }
+    var k = keyingFromInput(inp);
+    applyKeyingToForm(k, false);
+    if (el.keyingSummary) setText(el.keyingSummary, keyingSummaryText(k));
+    if (el.keyingNewPath) el.keyingNewPath.value = '';
+  }
+
+  function renderKeyingDialog() {
+    if (!el.keyingDialog) return;
+    var inputs = programInputs();
+    var layer = ui.keyingLayer;
+    if (layer !== 'new') {
+      var idx = Number(layer);
+      if (!isFinite(idx) || idx < 0 || idx >= inputs.length) {
+        layer = inputs.length ? Math.min(Math.max(0, ui.selectedLayer || 0) >= inputs.length ? 0 : (ui.selectedLayer || 0), inputs.length - 1) : 'new';
+      } else {
+        layer = idx;
+      }
+    }
+    ui.keyingLayer = layer;
+    populateKeyingLayerSelect(layer === 'new' ? 'new' : String(layer));
+    fillKeyingForm(layer === 'new' ? 'new' : String(layer));
+  }
+
+  function openKeyingDialog(layer) {
+    var inputs = programInputs();
+    if (layer === 'new') {
+      ui.keyingLayer = 'new';
+    } else if (typeof layer === 'number' && isFinite(layer)) {
+      ui.keyingLayer = (layer >= 0 && layer < inputs.length) ? layer : 'new';
+    } else if (typeof ui.keyingLayer !== 'number' || ui.keyingLayer < 0 || ui.keyingLayer >= inputs.length) {
+      ui.keyingLayer = inputs.length ? 0 : 'new';
+    }
+    if (el.keyingRenderOut && !el.keyingRenderOut.value.trim() && el.studioProgramOut && el.studioProgramOut.value.trim()) {
+      el.keyingRenderOut.value = el.studioProgramOut.value.trim();
+    }
+    openDialog('keying');
+  }
+
+  function readKeyPair(rangeEl, numEl) {
+    var raw = (numEl && numEl.value !== '') ? Number(numEl.value) : Number(rangeEl && rangeEl.value);
+    if (!isFinite(raw)) raw = 0;
+    return Math.max(0, Math.min(1, raw));
+  }
+
+  function collectKeyingFields() {
+    return {
+      chromaEnabled: !!(el.keyingChromaEnabled && el.keyingChromaEnabled.checked),
+      color: ((el.keyingChromaColor && el.keyingChromaColor.value) || '').trim() || 'green',
+      similarity: readKeyPair(el.keyingChromaSimilarity, el.keyingChromaSimilarityNum),
+      blend: readKeyPair(el.keyingChromaBlend, el.keyingChromaBlendNum),
+      despill: !!(el.keyingChromaDespill && el.keyingChromaDespill.checked),
+      lumaEnabled: !!(el.keyingLumaEnabled && el.keyingLumaEnabled.checked),
+      threshold: readKeyPair(el.keyingLumaThreshold, el.keyingLumaThresholdNum),
+      tolerance: readKeyPair(el.keyingLumaTolerance, el.keyingLumaToleranceNum),
+      softness: readKeyPair(el.keyingLumaSoftness, el.keyingLumaSoftnessNum),
+      preserveAlpha: !!(el.keyingAlphaPreserve && el.keyingAlphaPreserve.checked)
+    };
+  }
+
+  function keyingPayloadFromFields(fields) {
+    return {
+      chroma_key: fields.chromaEnabled ? {
+        color: fields.color,
+        similarity: fields.similarity,
+        blend: fields.blend,
+        despill: fields.despill
+      } : false,
+      luma_key: fields.lumaEnabled ? {
+        threshold: fields.threshold,
+        tolerance: fields.tolerance,
+        softness: fields.softness
+      } : false,
+      preserve_alpha: fields.preserveAlpha
+    };
+  }
+
+  async function saveKeying(options) {
+    options = options || {};
+    var fields = collectKeyingFields();
+    var inputs = programInputs();
+    var layerValue = el.keyingLayerSelect ? el.keyingLayerSelect.value : '';
+    var layer;
+    var isNew = layerValue === 'new' || layerValue === '';
+    if (isNew) {
+      layer = inputs.length;
+      var path = el.keyingNewPath ? el.keyingNewPath.value.trim() : '';
+      if (!path) {
+        toast(t('Enter a layer path for the new layer.'), 'error');
+        if (el.keyingNewPath) el.keyingNewPath.focus();
+        return null;
+      }
+    } else {
+      layer = Number(layerValue);
+    }
+    var payload = Object.assign({ action: 'configure-keying', layer: layer }, keyingPayloadFromFields(fields));
+    if (isNew) payload.path = el.keyingNewPath.value.trim();
+    if (el.keyingSaveBtn) el.keyingSaveBtn.disabled = true;
+    var data = await act('output', payload);
+    if (el.keyingSaveBtn) el.keyingSaveBtn.disabled = false;
+    if (!data) return null;
+    if (data.program) {
+      state.study.program = state.study.program || {};
+      state.study.program.config = data.program;
+    }
+    var newInputs = programInputs();
+    var savedIdx = (layer >= 0 && layer < newInputs.length) ? layer : 0;
+    ui.keyingLayer = newInputs.length ? savedIdx : 'new';
+    populateKeyingLayerSelect(newInputs.length ? String(savedIdx) : 'new');
+    fillKeyingForm(newInputs.length ? String(savedIdx) : 'new');
+    if (isNew && el.keyingNewPath) el.keyingNewPath.value = '';
+    if (!options.silent) {
+      if (el.keyingResult) {
+        setText(el.keyingResult, JSON.stringify({
+          ok: true,
+          layer: savedIdx + 1,
+          keying: keyingSummaryText(keyingFromInput(newInputs[savedIdx]))
+        }, null, 2));
+      }
+      toast(t('Keying saved.'), 'ok');
+    }
+    return data;
+  }
+
+  async function onKeyingSaveClick() {
+    var data = await saveKeying();
+    if (data) await poll();
+  }
+
+  async function onKeyingClearClick() {
+    if (el.keyingChromaEnabled) el.keyingChromaEnabled.checked = false;
+    if (el.keyingChromaColor) el.keyingChromaColor.value = 'green';
+    setRangePair(el.keyingChromaSimilarity, el.keyingChromaSimilarityNum, 0.3);
+    setRangePair(el.keyingChromaBlend, el.keyingChromaBlendNum, 0.1);
+    if (el.keyingChromaDespill) el.keyingChromaDespill.checked = true;
+    if (el.keyingLumaEnabled) el.keyingLumaEnabled.checked = false;
+    setRangePair(el.keyingLumaThreshold, el.keyingLumaThresholdNum, 0.1);
+    setRangePair(el.keyingLumaTolerance, el.keyingLumaToleranceNum, 0.1);
+    setRangePair(el.keyingLumaSoftness, el.keyingLumaSoftnessNum, 0);
+    if (el.keyingAlphaPreserve) el.keyingAlphaPreserve.checked = false;
+    var data = await saveKeying({ silent: true });
+    if (data) {
+      if (el.keyingResult) setText(el.keyingResult, JSON.stringify({ ok: true, cleared: true, layer: ui.keyingLayer }, null, 2));
+      toast(t('Keying cleared (pass-through).'), 'info');
+      await poll();
+    }
+  }
+
+  async function onKeyingRenderPreview() {
+    var data = await saveKeying({ silent: true });
+    if (!data) return;
+    var inputs = programInputs();
+    if (!inputs.length) {
+      toast(t('No program layers to preview.'), 'error');
+      return;
+    }
+    var outPath = (el.keyingRenderOut.value || '').trim();
+    if (!outPath && el.studioProgramOut) outPath = el.studioProgramOut.value.trim();
+    if (!outPath) {
+      toast(t('Enter an output path for the keyed preview.'), 'error');
+      if (el.keyingRenderOut) el.keyingRenderOut.focus();
+      return;
+    }
+    var cfg = programConfig() || {};
+    var payload = {
+      inputs: inputs.map(function (inp) {
+        var copy = {};
+        for (var key in inp) {
+          if (Object.prototype.hasOwnProperty.call(inp, key) && key !== 'keying') copy[key] = inp[key];
+        }
+        return copy;
+      }),
+      width: cfg.width || 640,
+      height: cfg.height || 360,
+      fps: cfg.fps || 25,
+      duration_secs: cfg.duration_secs || 1,
+      out: outPath
+    };
+    if (el.keyingRenderBtn) el.keyingRenderBtn.disabled = true;
+    var report = await postJson('/api/v1/program/render', payload);
+    if (el.keyingRenderBtn) el.keyingRenderBtn.disabled = false;
+    if (report) {
+      if (el.keyingResult) setText(el.keyingResult, JSON.stringify(report, null, 2));
+      toast(t('Keyed preview rendered: ') + baseName(report.out || outPath), 'ok');
+      await poll();
+    }
   }
 
   async function onStartBroadcast(dest) {
@@ -2833,6 +3733,16 @@
       var r = study.program.lastRender;
       setText(el.studioProgramResult, 'Last render: ' + (r.out || '') + ' (' + (r.size_bytes || 0) + ' bytes, ' + (r.layers || 0) + ' layers, trigger: ' + (r.triggeredBy || 'manual') + ')');
     }
+    if (el.studioKeyingSummary) {
+      var kInputs = programInputs();
+      if (!kInputs.length) {
+        setText(el.studioKeyingSummary, t('No program layers configured.'));
+      } else {
+        setText(el.studioKeyingSummary, kInputs.map(function (inp, i) {
+          return '#' + (i + 1) + ' ' + baseName(inp.path || '') + ' — ' + keyingSummaryText(keyingFromInput(inp));
+        }).join('\n'));
+      }
+    }
   }
 
   /* ---------- events ---------- */
@@ -2919,6 +3829,18 @@
     var plRemove = ev.target.closest('[data-action="playlist-remove"]');
     if (plRemove) {
       onPlaylistRemove(Number(plRemove.getAttribute('data-playlist')), Number(plRemove.getAttribute('data-shot')));
+      return;
+    }
+
+    var presetRow = ev.target.closest('[data-action="edit-preset"]');
+    if (presetRow) {
+      var pid = presetRow.getAttribute('data-preset-id');
+      var p = pid ? presetById(pid) : null;
+      if (p) {
+        ui.selectedPresetId = p.id;
+        fillPresetEditor(p);
+        renderPresetList();
+      }
       return;
     }
   });
@@ -3012,6 +3934,72 @@
     onAddDestination(target, streamKey, protocol);
   });
 
+  if (el.destEditForm) {
+    el.destEditForm.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      onUpdateDestination();
+    });
+  }
+  if (el.destEditRemove) el.destEditRemove.addEventListener('click', function () { onRemoveDestination(); });
+  if (el.destEditManagePresets) el.destEditManagePresets.addEventListener('click', function () {
+    ui.selectedPresetId = el.destEditPreset.value || ui.selectedPresetId;
+    openDialog('encoder-presets');
+  });
+  if (el.destEditPreset) el.destEditPreset.addEventListener('change', function () {
+    var p = presetById(el.destEditPreset.value);
+    if (p) {
+      el.destEditBitrate.value = String(p.bitrateKbps);
+      setText(el.destEditFormat, String(p.format || 'mp4').toUpperCase() + ' · ' + p.name);
+    }
+  });
+  if (el.openAddDestination) el.openAddDestination.addEventListener('click', function () { openAddDestinationDialog(); });
+  if (el.openEncoderPresets) el.openEncoderPresets.addEventListener('click', function () {
+    ui.selectedPresetId = (el.destEditForm && !el.destEditForm.hidden ? el.destEditPreset.value : '') || ui.selectedPresetId;
+    openDialog('encoder-presets');
+  });
+  if (el.addDestForm) el.addDestForm.addEventListener('submit', onAddDestinationSubmit);
+  if (el.addDestPreset) el.addDestPreset.addEventListener('change', addDestinationPresetDefaults);
+
+  if (el.presetFilterInput) el.presetFilterInput.addEventListener('input', function () {
+    ui.presetFilter = el.presetFilterInput.value || '';
+    renderPresetList();
+  });
+  if (el.presetForm) el.presetForm.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    savePresetForm(false);
+  });
+  if (el.presetSaveAsBtn) el.presetSaveAsBtn.addEventListener('click', function () { savePresetForm(true); });
+  if (el.presetUseBtn) el.presetUseBtn.addEventListener('click', function () { onPresetUse(); });
+  if (el.presetDeleteBtn) el.presetDeleteBtn.addEventListener('click', function () { onPresetDelete(); });
+
+  if (el.inspOpenKeying) el.inspOpenKeying.addEventListener('click', function () { openKeyingDialog(ui.selectedLayer); });
+  if (el.studioOpenKeyingBtn) el.studioOpenKeyingBtn.addEventListener('click', function () { openKeyingDialog(ui.selectedLayer); });
+  if (el.keyingLayerSelect) el.keyingLayerSelect.addEventListener('change', function () {
+    var v = el.keyingLayerSelect.value;
+    ui.keyingLayer = v === 'new' ? 'new' : Number(v);
+    fillKeyingForm(v === 'new' ? 'new' : v);
+  });
+  if (el.keyingSaveBtn) el.keyingSaveBtn.addEventListener('click', function () { onKeyingSaveClick(); });
+  if (el.keyingClearBtn) el.keyingClearBtn.addEventListener('click', function () { onKeyingClearClick(); });
+  if (el.keyingRenderBtn) el.keyingRenderBtn.addEventListener('click', function () { onKeyingRenderPreview(); });
+
+  function bindKeyRangePair(rangeEl, numEl) {
+    if (!rangeEl || !numEl) return;
+    rangeEl.addEventListener('input', function () {
+      var v = Number(rangeEl.value);
+      if (isFinite(v)) numEl.value = v.toFixed(2);
+    });
+    numEl.addEventListener('input', function () {
+      var v = Number(numEl.value);
+      if (isFinite(v)) rangeEl.value = String(Math.max(0, Math.min(1, v)));
+    });
+  }
+  bindKeyRangePair(el.keyingChromaSimilarity, el.keyingChromaSimilarityNum);
+  bindKeyRangePair(el.keyingChromaBlend, el.keyingChromaBlendNum);
+  bindKeyRangePair(el.keyingLumaThreshold, el.keyingLumaThresholdNum);
+  bindKeyRangePair(el.keyingLumaTolerance, el.keyingLumaToleranceNum);
+  bindKeyRangePair(el.keyingLumaSoftness, el.keyingLumaSoftnessNum);
+
   el.outputAddFocus.addEventListener('click', function () {
     el.destInput.focus();
     el.destInput.select();
@@ -3088,7 +4076,8 @@
     });
   }
 
-  var dialogs = [el.outputDialog, el.prefsDialog, el.aboutDialog, el.recordingsDialog, el.studioDialog];
+  var dialogs = [el.outputDialog, el.prefsDialog, el.aboutDialog, el.recordingsDialog, el.studioDialog,
+    el.addDestDialog, el.presetsDialog, el.keyingDialog];
   for (var di = 0; di < dialogs.length; di++) {
     (function (dlg) {
       if (!dlg) return;

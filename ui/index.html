@@ -398,6 +398,9 @@
             <div class="inspector-panel" role="tabpanel" data-inspector-panel="chroma" hidden>
               <div class="panel-heading-row"><h3 class="panel-heading">Chroma / Video Filters</h3><span class="chip chip-mini" id="insp-chroma-tag">—</span></div>
               <div class="inspector-dynamic" id="insp-chroma"></div>
+              <div class="btn-row inspector-keying-actions">
+                <button class="btn btn-sm btn-primary" id="insp-open-keying" type="button">Open keying panel</button>
+              </div>
             </div>
 
             <div class="inspector-panel" role="tabpanel" data-inspector-panel="motion" hidden>
@@ -506,6 +509,8 @@
         <div class="dest-list" id="dest-list"></div>
         <div class="output-left-actions">
           <button class="btn btn-sm" id="output-add-focus" type="button">Add…</button>
+          <button class="btn btn-sm" id="open-add-destination" type="button">Add Destination…</button>
+          <button class="btn btn-sm" id="open-encoder-presets" type="button">Encoder presets…</button>
         </div>
         <p class="field-hint">Select a destination to edit it on the right. Only one destination can be live at a time.</p>
       </aside>
@@ -513,6 +518,40 @@
       <section class="output-right" aria-label="Destination detail">
         <div class="section-label">Destination detail</div>
         <div class="dest-detail" id="dest-detail"></div>
+
+        <form class="dest-editor" id="dest-edit-form" autocomplete="off" novalidate hidden>
+          <div class="section-label">Destination editor</div>
+          <div class="prefs-grid prefs-grid-2 dest-editor-grid">
+            <label class="field"><span class="field-label">Name</span><input class="input" id="dest-edit-name" type="text" placeholder="Display name" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span class="field-label">Encoding preset</span><span class="field-combo"><select class="input" id="dest-edit-preset" aria-label="Encoding preset"></select><button class="btn btn-sm" id="dest-edit-manage-presets" type="button">Presets…</button></span></label>
+            <div class="prop-row"><span class="prop-label">Output format:</span><span class="prop-value prop-mono" id="dest-edit-format">—</span></div>
+            <label class="field"><span class="field-label">Audio track</span><select class="input" id="dest-edit-audio-track">
+              <option value="mix">Mix (program audio)</option>
+              <option value="track:1">Track 1</option>
+              <option value="track:2">Track 2</option>
+              <option value="track:3">Track 3</option>
+              <option value="track:4">Track 4</option>
+              <option value="track:5">Track 5</option>
+              <option value="track:6">Track 6</option>
+              <option value="track:7">Track 7</option>
+              <option value="track:8">Track 8</option>
+              <option value="none">None</option>
+            </select></label>
+            <label class="field"><span class="field-label">Audio track map</span><input class="input" id="dest-edit-audio-map" type="text" placeholder="auto or 1:0,2:1" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span class="field-label">Bitrate (kbps)</span><input class="input" id="dest-edit-bitrate" type="number" min="64" max="200000" step="1"></label>
+            <label class="field"><span class="field-label">Location</span><input class="input" id="dest-edit-location" type="text" placeholder="Optional file or archive location" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span class="field-label">Stream delay (ms)</span><input class="input" id="dest-edit-delay" type="number" min="0" max="600000" step="100"></label>
+            <div class="prop-row"><span class="prop-label">Estimated memory usage:</span><span class="prop-value prop-mono" id="dest-edit-memory">—</span></div>
+            <label class="check-field"><input type="checkbox" id="dest-edit-captions"><span>Captions (CEA-608/708)</span></label>
+            <label class="check-field"><input type="checkbox" id="dest-edit-multistream"><span>Add to multistream</span></label>
+          </div>
+          <div class="dest-warnings" id="dest-edit-warnings"></div>
+          <div class="btn-row">
+            <button class="btn btn-primary" id="dest-edit-save" type="submit">Save changes</button>
+            <button class="btn btn-danger-ghost" id="dest-edit-remove" type="button">Remove destination</button>
+          </div>
+          <p class="field-hint">Fields apply to this destination only. Presets manage codec, resolution and default bitrate; changes are stored in output state.</p>
+        </form>
 
         <form class="field-row field-row-tight dest-add-form" id="dest-form" autocomplete="off">
           <input class="input" id="dest-input" type="text" placeholder="Stream target: rtmp://host/app, srt://host:port, HLS URL, udp://host:port…" spellcheck="false" autocomplete="off" aria-label="Stream target">
@@ -559,6 +598,207 @@
 
     <div class="dialog-foot">
       <span class="dialog-hint">Changes apply immediately to the running session.</span>
+      <button class="btn" type="button" data-close-dialog>Close</button>
+    </div>
+  </dialog>
+
+  <!-- ===================== Add Destination modal ===================== -->
+  <dialog class="dialog dialog-wide" id="add-destination-dialog" aria-labelledby="add-destination-title">
+    <div class="dialog-head">
+      <div>
+        <p class="kicker">Destinations</p>
+        <h2 id="add-destination-title">Add Destination</h2>
+      </div>
+      <button class="dialog-close" type="button" data-close-dialog aria-label="Close Add Destination">×</button>
+    </div>
+    <form id="add-destination-form" class="prefs-form" autocomplete="off" novalidate>
+      <div class="prefs-grid prefs-grid-3">
+        <label class="field"><span class="field-label">Name</span><input class="input" id="add-dest-name" type="text" placeholder="Display name" spellcheck="false" autocomplete="off"></label>
+        <label class="field"><span class="field-label">Stream target</span><input class="input" id="add-dest-target" type="text" placeholder="rtmp://host/app, srt://host:port, HLS URL, udp://host:port…" spellcheck="false" autocomplete="off"></label>
+        <label class="field"><span class="field-label">Stream key</span><input class="input" id="add-dest-key" type="password" placeholder="Stream key (separate entry; optional if target already includes it)" autocomplete="new-password"></label>
+        <label class="field"><span class="field-label">Stream protocol</span><select class="input" id="add-dest-protocol">
+          <option value="auto">Auto protocol</option>
+          <option value="rtmp">RTMP</option>
+          <option value="rtmps">RTMPS</option>
+          <option value="srt">SRT</option>
+          <option value="rist">RIST</option>
+          <option value="hls">HLS</option>
+          <option value="dash">DASH</option>
+          <option value="rtsp">RTSP</option>
+          <option value="udp">UDP (MPEG-TS)</option>
+          <option value="rtp">RTP</option>
+          <option value="mpegts">MPEG-TS (UDP/TCP)</option>
+          <option value="tcp">TCP</option>
+          <option value="webrtc">WebRTC (WHIP/WHEP)</option>
+        </select></label>
+        <label class="field"><span class="field-label">Encoding preset</span><select class="input" id="add-dest-preset" aria-label="Encoding preset"></select></label>
+        <label class="field"><span class="field-label">Audio track</span><select class="input" id="add-dest-audio-track">
+          <option value="mix">Mix (program audio)</option>
+          <option value="track:1">Track 1</option>
+          <option value="track:2">Track 2</option>
+          <option value="track:3">Track 3</option>
+          <option value="track:4">Track 4</option>
+          <option value="track:5">Track 5</option>
+          <option value="track:6">Track 6</option>
+          <option value="track:7">Track 7</option>
+          <option value="track:8">Track 8</option>
+          <option value="none">None</option>
+        </select></label>
+        <label class="field"><span class="field-label">Audio track map</span><input class="input" id="add-dest-audio-map" type="text" value="auto" placeholder="auto or 1:0,2:1" spellcheck="false" autocomplete="off"></label>
+        <label class="field"><span class="field-label">Bitrate (kbps)</span><input class="input" id="add-dest-bitrate" type="number" min="64" max="200000" step="1" value="6000"></label>
+        <label class="field"><span class="field-label">Location</span><input class="input" id="add-dest-location" type="text" placeholder="Optional file or archive location" spellcheck="false" autocomplete="off"></label>
+        <label class="field"><span class="field-label">Stream delay (ms)</span><input class="input" id="add-dest-delay" type="number" min="0" max="600000" step="100" value="0"></label>
+        <label class="check-field"><input type="checkbox" id="add-dest-captions"><span>Captions (CEA-608/708)</span></label>
+        <label class="check-field"><input type="checkbox" id="add-dest-multistream" checked><span>Add to multistream</span></label>
+      </div>
+      <p class="field-hint" id="add-dest-hint">Stream target and stream key are entered separately. RTMP/RTMPS joins target + key; SRT/RIST uses streamid=; HLS/DASH/RTSP/WebRTC tokens depend on the target URL.</p>
+      <div class="dialog-foot">
+        <span class="dialog-hint">Advanced fields are stored per destination; only one destination can be live at a time.</span>
+        <button class="btn" type="button" data-close-dialog>Cancel</button>
+        <button class="btn btn-primary" id="add-dest-submit" type="submit">Add destination</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ===================== Encoder presets dialog ===================== -->
+  <dialog class="dialog dialog-wide" id="encoder-presets-dialog" aria-labelledby="encoder-presets-title">
+    <div class="dialog-head">
+      <div>
+        <p class="kicker">Encoding</p>
+        <h2 id="encoder-presets-title">Encoder Presets</h2>
+      </div>
+      <div class="dialog-head-meta">
+        <span class="chip" id="preset-selected-label">Selected: —</span>
+        <button class="dialog-close" type="button" data-close-dialog aria-label="Close Encoder Presets">×</button>
+      </div>
+    </div>
+    <div class="preset-body">
+      <div class="preset-toolbar">
+        <label class="field"><span class="field-label">Filter visible presets</span><input class="input" id="preset-filter-input" type="search" placeholder="Filter visible presets" spellcheck="false" autocomplete="off"></label>
+        <span class="field-hint" id="preset-count-label">—</span>
+      </div>
+      <div class="preset-layout">
+        <div class="preset-list" id="preset-list" role="listbox" aria-label="Encoder presets"></div>
+        <form class="preset-editor" id="preset-form" autocomplete="off" novalidate>
+          <h3 class="panel-heading">Preset editor</h3>
+          <input type="hidden" id="preset-id">
+          <div class="prefs-grid prefs-grid-2">
+            <label class="field"><span class="field-label">Preset name</span><input class="input" id="preset-name" type="text" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span class="field-label">Group</span><input class="input" id="preset-group" type="text" spellcheck="false" autocomplete="off" list="preset-group-list"><datalist id="preset-group-list"></datalist></label>
+            <label class="field"><span class="field-label">Output format</span><select class="input" id="preset-format">
+              <option value="flv">FLV</option>
+              <option value="ts">MPEG-TS</option>
+              <option value="mp4">MP4</option>
+              <option value="mov">MOV</option>
+              <option value="mkv">MKV</option>
+              <option value="webm">WebM</option>
+            </select></label>
+            <label class="field"><span class="field-label">Video codec</span><select class="input" id="preset-video-codec">
+              <option value="h264">H.264</option>
+              <option value="hevc">HEVC</option>
+              <option value="av1">AV1</option>
+              <option value="vp9">VP9</option>
+            </select></label>
+            <label class="field"><span class="field-label">Width</span><input class="input" id="preset-width" type="number" min="0" max="7680" step="1"></label>
+            <label class="field"><span class="field-label">Height</span><input class="input" id="preset-height" type="number" min="0" max="4320" step="1"></label>
+            <label class="field"><span class="field-label">Frame rate</span><input class="input" id="preset-fps" type="number" min="1" max="120" step="1"></label>
+            <label class="field"><span class="field-label">Bitrate (kbps)</span><input class="input" id="preset-bitrate" type="number" min="64" max="200000" step="1"></label>
+            <label class="field"><span class="field-label">Audio codec</span><select class="input" id="preset-audio-codec">
+              <option value="aac">AAC</option>
+              <option value="opus">Opus</option>
+              <option value="mp3">MP3</option>
+              <option value="pcm">PCM</option>
+              <option value="none">None</option>
+            </select></label>
+            <label class="field"><span class="field-label">Audio bitrate (kbps)</span><input class="input" id="preset-audio-bitrate" type="number" min="0" max="1536" step="1"></label>
+            <label class="field"><span class="field-label">Sample rate (Hz)</span><input class="input" id="preset-sample-rate" type="number" min="8000" max="192000" step="1"></label>
+            <label class="field"><span class="field-label">Channels</span><input class="input" id="preset-channels" type="number" min="1" max="8" step="1"></label>
+            <label class="field field-span-2"><span class="field-label">Notes</span><input class="input" id="preset-notes" type="text" spellcheck="false" autocomplete="off"></label>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-sm btn-primary" id="preset-save-btn" type="submit">Save preset</button>
+            <button class="btn btn-sm" id="preset-save-as-btn" type="button">Save as new</button>
+            <button class="btn btn-sm" id="preset-use-btn" type="button">Use for destination</button>
+            <button class="btn btn-sm btn-danger-ghost" id="preset-delete-btn" type="button">Delete preset</button>
+          </div>
+          <p class="field-hint" id="preset-form-hint">Preset editor values are validated by the local server. Built-in presets are read-only; Save as new creates a custom preset.</p>
+          <details class="preset-help" id="preset-help">
+            <summary>Help</summary>
+            <p class="field-hint">Presets describe the output format, video codec, resolution, frame rate, video bitrate and audio settings for a destination. Use for destination applies the selected preset to the destination chosen in Output Settings. Deleting a custom preset never removes destinations; destinations using it show a warning until another preset is chosen.</p>
+          </details>
+        </form>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <span class="dialog-hint">Filter visible presets narrows the list by name, group, codec, format or resolution.</span>
+      <button class="btn" type="button" data-close-dialog>Close</button>
+    </div>
+  </dialog>
+
+  <!-- ===================== Keying / filters dialog ===================== -->
+  <dialog class="dialog dialog-wide" id="keying-dialog" aria-labelledby="keying-title">
+    <div class="dialog-head">
+      <div>
+        <p class="kicker">Keying / Filters</p>
+        <h2 id="keying-title">Keying / Filters</h2>
+      </div>
+      <button class="dialog-close" type="button" data-close-dialog aria-label="Close Keying / Filters">×</button>
+    </div>
+    <div class="keying-body">
+      <div class="prefs-grid prefs-grid-2">
+        <label class="field"><span class="field-label">Program layer</span><select class="input" id="keying-layer-select" aria-label="Program layer"></select></label>
+        <label class="field"><span class="field-label">Layer path (new layer)</span><input class="input" id="keying-new-path" type="text" placeholder="C:\media\layer.png" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <div class="keying-grid">
+        <fieldset class="keying-group">
+          <legend>Chroma key</legend>
+          <label class="check-field"><input type="checkbox" id="keying-chroma-enabled"><span>Enable chroma key</span></label>
+          <label class="field"><span class="field-label">Key color</span><input class="input" id="keying-chroma-color" type="text" value="green" placeholder="green, blue or #00FF00" spellcheck="false" autocomplete="off"></label>
+          <div class="range-pair">
+            <label class="field"><span class="field-label">Similarity</span><input class="input" id="keying-chroma-similarity-num" type="number" min="0" max="1" step="0.01" value="0.30"></label>
+            <input class="range" id="keying-chroma-similarity" type="range" min="0" max="1" step="0.01" value="0.30" aria-label="Similarity slider">
+          </div>
+          <div class="range-pair">
+            <label class="field"><span class="field-label">Blend</span><input class="input" id="keying-chroma-blend-num" type="number" min="0" max="1" step="0.01" value="0.10"></label>
+            <input class="range" id="keying-chroma-blend" type="range" min="0" max="1" step="0.01" value="0.10" aria-label="Blend slider">
+          </div>
+          <label class="check-field"><input type="checkbox" id="keying-chroma-despill" checked><span>Despill</span></label>
+        </fieldset>
+        <fieldset class="keying-group">
+          <legend>Luma key</legend>
+          <label class="check-field"><input type="checkbox" id="keying-luma-enabled"><span>Enable luma key</span></label>
+          <div class="range-pair">
+            <label class="field"><span class="field-label">Threshold</span><input class="input" id="keying-luma-threshold-num" type="number" min="0" max="1" step="0.01" value="0.10"></label>
+            <input class="range" id="keying-luma-threshold" type="range" min="0" max="1" step="0.01" value="0.10" aria-label="Threshold slider">
+          </div>
+          <div class="range-pair">
+            <label class="field"><span class="field-label">Tolerance</span><input class="input" id="keying-luma-tolerance-num" type="number" min="0" max="1" step="0.01" value="0.10"></label>
+            <input class="range" id="keying-luma-tolerance" type="range" min="0" max="1" step="0.01" value="0.10" aria-label="Tolerance slider">
+          </div>
+          <div class="range-pair">
+            <label class="field"><span class="field-label">Softness</span><input class="input" id="keying-luma-softness-num" type="number" min="0" max="1" step="0.01" value="0.00"></label>
+            <input class="range" id="keying-luma-softness" type="range" min="0" max="1" step="0.01" value="0.00" aria-label="Softness slider">
+          </div>
+        </fieldset>
+        <fieldset class="keying-group">
+          <legend>Alpha</legend>
+          <label class="check-field"><input type="checkbox" id="keying-alpha-preserve"><span>Preserve source alpha</span></label>
+          <p class="field-hint">Alpha passthrough keeps PNG/WebM transparency; chroma and luma keys apply alpha mattes in the program renderer.</p>
+          <div class="prop-row"><span class="prop-label">Current keying:</span><span class="prop-value" id="keying-summary">—</span></div>
+        </fieldset>
+      </div>
+      <div class="prefs-grid prefs-grid-2">
+        <label class="field"><span class="field-label">Out (mp4)</span><input class="input" id="keying-render-out" type="text" placeholder="C:\renders\keyed_preview.mp4" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-sm btn-primary" id="keying-save-btn" type="button">Save keying</button>
+        <button class="btn btn-sm" id="keying-clear-btn" type="button">Clear keying</button>
+        <button class="btn btn-sm" id="keying-render-btn" type="button">Render preview</button>
+      </div>
+      <pre class="diag-pre" id="keying-result">No keying preview yet.</pre>
+    </div>
+    <div class="dialog-foot">
+      <span class="dialog-hint">Keying is stored in the program layer configuration and applied by the ffmpeg program compositor.</span>
       <button class="btn" type="button" data-close-dialog>Close</button>
     </div>
   </dialog>
@@ -798,6 +1038,15 @@
           <button class="btn btn-sm btn-primary" id="studio-program-render-btn" type="button">Render program preview</button>
         </div>
         <pre class="diag-pre" id="studio-program-result">No program render yet.</pre>
+      </section>
+
+      <section class="studio-section" aria-label="Keying filters">
+        <h3 class="panel-heading">Keying / Filters</h3>
+        <p class="panel-note">Configure chroma, luma and alpha keying for each program layer. Values are stored in the program configuration and applied by the compositor when a preview renders.</p>
+        <div class="btn-row">
+          <button class="btn btn-sm" id="studio-open-keying-btn" type="button">Open keying panel</button>
+        </div>
+        <pre class="diag-pre" id="studio-keying-summary">No keying configured.</pre>
       </section>
 
       <section class="studio-section" aria-label="Stinger render">

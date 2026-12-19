@@ -439,7 +439,9 @@ Body: `{"action": "<name>", ...}` where `action` is one of the `OutputState` ope
 
 | `action` | Extra fields | Effect / response fields |
 |---|---|---|
-| `add-destination` | `"destination": string` (required) | `OutputState::add_destination`; `200` adds `"destination"`; `400` when missing/empty, `409` when already registered |
+| `add-destination` | `"destination": string` or `"target"` + optional `"stream_key"` + `"protocol"`; optional metadata fields below | Registers a destination with default or supplied metadata. `200` adds `"destination"` and `"destinationEntry"`; `400` when missing/empty/invalid, `409` when already registered |
+| `update-destination` | `"destination": string` (required) plus one or more metadata fields (`name`, `encoding_preset`, `audio_track`, `audio_track_map`, `bitrate_kbps`, `location`, `stream_delay_ms`, `captions_cea608`, `add_to_multistream`) | Updates metadata on an existing destination. `200` returns `"destinationEntry"`; `400` for invalid values or no metadata fields, `404` for an unknown destination |
+| `remove-destination` | `"destination": string` (required) | Removes the destination and its metadata entry; removing the active broadcast destination stops the broadcast. `200` adds `"removed": true` and `"destination"`; `404` for an unknown destination |
 | `start-broadcast` | `"destination": string` (required) | `OutputState::start_broadcast`; destination must have been added first, otherwise `409`. Single-active rule: replaces the active destination. Adds `"destination"`; `outputs.broadcast` is `true` |
 | `stop-broadcast` | — | `OutputState::stop_broadcast`; broadcast stops and `activeDestination` becomes `null`; recording is untouched |
 | `toggle-record` | `"time_ms": u64` (optional) | `OutputState::toggle_record(time_ms)`. When `time_ms` is omitted the server clock in ms since server-state creation is used (same clock as `qpcTimestamp / 1e6`). Adds `"recordToDisk"` (new value), `"timeMs"` and `"marker"`. When a run starts while `recording_path` is set, a JSON marker manifest is written (`<path>.openstage.json` for a file-style path or `<path>/recording_NNN.openstage.json` for a directory-style path), listed in `outputs.recordingMarkers`; no media is encoded. `outputs.activeRecording` is `{ "path", "startedMs" }` while recording and `outputs.recordings` keeps the full history |
@@ -730,3 +732,114 @@ controls for program compositor configuration/render, stinger render
 (`inOffsetTime`/`outOffsetTime`/`useAudio`), multistream session/destination actions
 and base URL, real audio analysis, and live meters / A/V sync / transition-bank
 displays fed by the polling loop.
+
+## Destination metadata, encoder presets and keying panel (2026-12-19)
+
+### Per-destination metadata
+
+`DestinationEntry` keeps the existing `destination`, `target`, `streamKey`,
+`protocol` and `hasStreamKey` fields and adds:
+
+- `name` / `displayName` — custom display name (falls back to the composed destination).
+- `encodingPreset`, `encodingPresetName`, `outputFormat`, `presetWidth`,
+  `presetHeight`, `presetFps` — snapshot of the selected encoder preset.
+- `audioTrack` (`mix`, `none` or `track:1`..`track:8`), `audioTrackMap` (`auto` or
+  comma-separated `source:destination` pairs `0..=16`), `bitrateKbps`, `location`,
+  `streamDelayMs`, `captionsCea608` (CEA-608/708 checkbox), `addToMultistream`.
+- `estimatedMemoryMb` — deterministic estimate: 96 MB pipeline overhead + three RGBA
+  frame buffers + frame-rate term + bitrate term (`w*h*12/1 MiB + w*h*12*fps/(1 MiB*30)`).
+- `warnings` — warning/help rows derived from the metadata: missing preset after a
+  custom preset is deleted, stream delay >= 1000 ms or > 30000 ms, bitrate > 50000
+  kbps, RTMP/RTMPS without a separate stream key, captions enabled, estimated memory
+  > 1024 MB, or an unrecognized `custom` protocol.
+
+Both `/api/v1/state/outputs` and action responses expose the records as
+`destinationEntries`. Metadata fields are accepted by `add-destination` and
+`update-destination`; preset snapshots and default bitrate are filled from the
+encoder preset catalog when `encoding_preset` is supplied (an explicit
+`bitrate_kbps` overrides the preset default). `update-destination` with only
+`encoding_preset` adopts the preset's default bitrate. Removing the active
+destination stops the broadcast (single-active rule).
+
+### Encoder preset catalog
+
+`GET /api/v1/encoder-presets` returns the built-in plus custom catalog:
+
+```json
+{
+  "presets": [{
+    "id": "h264-1080p30-6000", "name": "1080p30 6 Mbps (H.264/AAC)",
+    "group": "Streaming", "format": "flv", "videoCodec": "h264",
+    "width": 1920, "height": 1080, "fps": 30, "bitrateKbps": 6000,
+    "audioCodec": "aac", "audioBitrateKbps": 128, "audioSampleRate": 48000,
+    "audioChannels": 2, "builtin": true, "notes": "...",
+    "resolution": "1920x1080", "estimatedMemoryMb": 161
+  }],
+  "count": 13, "builtinCount": 13, "customCount": 0,
+  "selected": "h264-1080p30-6000", "selectedPreset": { "...": "..." },
+  "groups": ["Streaming", "Low latency", "Recording", "Archive", "WebRTC"],
+  "formats": ["flv", "ts", "mp4", "mov", "mkv", "webm"],
+  "videoCodecs": ["h264", "hevc", "av1", "vp9"],
+  "audioCodecs": ["aac", "opus", "mp3", "pcm", "none"]
+}
+```
+
+The preset array is exposed as `presets` and mirrored as `encoder_presets`.
+
+`POST /api/v1/encoder-presets` actions:
+
+- `{"action": "list"}` — same catalog state with `ok` / `action` / `outputs`.
+- `{"action": "select", "id": "<id>"}` — sets the selected preset (`404` unknown,
+  `400` missing/empty id).
+- `{"action": "save", "id"?: "<custom id>", "name": "...", "group"?, "format"?,
+  "video_codec"?, "width"?, "height"?, "fps"?, "bitrate_kbps"?, "audio_codec"?,
+  "audio_bitrate_kbps"?, "audio_sample_rate"?, "audio_channels"?, "notes"?,
+  "base"?: "<preset id>"}` — creates a custom preset (`custom-<n>` id, optional
+  `base` copies another preset's defaults) or updates an existing custom preset by
+  `id`. Built-in ids cannot be modified (`400`); values are validated (formats,
+  codecs, resolution, fps, bitrates, channels). Saving syncs the snapshot fields of
+  destinations using that preset.
+- `{"action": "delete", "id": "<custom id>"}` — deletes a custom preset (`409` for a
+  built-in preset, `404` unknown). If it was selected, selection falls back to the
+  default preset; destinations referencing it are kept and flagged
+  `presetMissing` with a catalog warning. Other actions/requests return `400`.
+
+Custom presets and the selected id persist to `encoder-presets.json` next to the
+settings file when a settings path is configured (`OPENSTAGE_ENCODER_PRESETS_PATH`
+overrides the path).
+
+### Keying / filters panel
+
+`POST /api/v1/actions/output` accepts `{"action": "configure-keying", "layer": <0-based
+program layer index>, "chroma_key": {"color": "green"|"#RRGGBB"|"0xRRGGBB",
+"similarity": 0..1, "blend": 0..1, "despill": bool} | false, "luma_key":
+{"threshold": 0..1, "tolerance": 0..1, "softness": 0..1} | false, "preserve_alpha":
+bool}` (also accepts a nested `keying` object or the short aliases `chroma` / `luma` /
+`alpha`). Existing layers are updated; `layer == inputs.len()` with `"path"` (and
+optional `x`/`y`/`width`/`height`) appends a new program layer. Invalid values or
+out-of-range layers return `400`. The configuration is stored in `ProgramConfig`
+(`GET /api/v1/program` exposes `config.inputs[].keying` plus the flattened
+`chroma_key`/`key_color`/`key_similarity`/`key_blend`/`key_despill`/`luma_key`/
+`preserve_alpha` fields used for round-tripping) and applied by
+`POST /api/v1/program/render` and output renders.
+
+### Web GUI additions
+
+- **Output Settings destination editor** (`#dest-edit-form`): Name, Encoding preset
+  selector + Presets… button, Output format, Audio track (Mix / Track 1..8 / None),
+  Audio track map, Bitrate (kbps), Location, Stream delay (ms), Estimated memory
+  usage, Captions (CEA-608/708), Add to multistream, warning rows, Save changes and
+  Remove destination. The **Add Destination…** button opens `#add-destination-dialog`
+  with the same advanced fields (Cancel / Add destination).
+- **Encoder Presets dialog** (`#encoder-presets-dialog`): **Filter visible presets**
+  search, preset list with built-in/custom badges and selected marker, editor form
+  (format, codecs, width/height, fps, bitrates, sample rate, channels, notes),
+  Use for destination, Save preset, Save as new, Delete preset and Help details.
+- **Keying / Filters dialog** (`#keying-dialog`): program layer selector (plus a new
+  layer path field), chroma enable/color/similarity/blend/despill, luma
+  enable/threshold/tolerance/softness, preserve source alpha, Out (mp4), Save keying,
+  Clear keying and Render preview (posts the stored program configuration to
+  `/api/v1/program/render`). Opened from the Inspector Chroma tab button or Studio
+  Tools; the Chroma tab and Studio Tools show the current layer keying summary.
+- English / Traditional Chinese (`zh-Hant`) selector covers all new labels; backend
+  warning/error strings remain English.
