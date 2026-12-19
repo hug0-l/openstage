@@ -5,10 +5,34 @@
 use std::path::Path;
 use std::process::Command;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 fn ffmpeg() -> String {
     std::env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".to_string())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChromaKey {
+    pub color: String,
+    pub similarity: f64,
+    pub blend: f64,
+    pub despill: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LumaKey {
+    pub threshold: f64,
+    pub tolerance: f64,
+    pub softness: f64,
+}
+
+/// Keying configuration for a program layer: chroma key (colorkey + despill),
+/// luma key, and/or alpha passthrough of the source format.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerKeying {
+    pub chroma: Option<ChromaKey>,
+    pub luma: Option<LumaKey>,
+    pub preserve_alpha: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -18,17 +42,188 @@ pub struct LayerInput {
     pub y: i32,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub keying: Option<LayerKeying>,
+}
+
+fn normalize_key_color(raw: &str) -> Result<String, String> {
+    let c = raw.trim();
+    if c.is_empty() {
+        return Err("key color must not be empty".into());
+    }
+    if c.len() > 32 {
+        return Err("key color is too long".into());
+    }
+    let lower = c.to_ascii_lowercase();
+    if lower.starts_with('#') {
+        let hex = &lower[1..];
+        if hex.len() == 6 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return Ok(format!("0x{}", hex.to_ascii_uppercase()));
+        }
+        return Err("key color '#RRGGBB' must have 6 hex digits".into());
+    }
+    if lower.starts_with("0x") {
+        let hex = &lower[2..];
+        if hex.len() == 6 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return Ok(format!("0x{}", hex.to_ascii_uppercase()));
+        }
+        return Err("key color '0xRRGGBB' must have 6 hex digits".into());
+    }
+    if lower.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        Ok(lower)
+    } else {
+        Err(format!("invalid key color '{raw}'"))
+    }
+}
+
+fn unit_f64(v: &Value, name: &str, default: f64) -> Result<f64, String> {
+    match v {
+        Value::Null => Ok(default),
+        Value::Number(n) => {
+            let f = n.as_f64().ok_or_else(|| format!("{name} must be a number"))?;
+            if !f.is_finite() || !(0.0..=1.0).contains(&f) {
+                return Err(format!("{name} must be between 0 and 1"));
+            }
+            Ok(f)
+        }
+        _ => Err(format!("{name} must be a number between 0 and 1")),
+    }
+}
+
+fn parse_layer_keying(l: &Map<String, Value>, idx: usize) -> Result<Option<LayerKeying>, String> {
+    let mut chroma: Option<ChromaKey> = None;
+    let mut luma: Option<LumaKey> = None;
+    let mut preserve_alpha = false;
+
+    if let Some(v) = l.get("chroma_key").or_else(|| l.get("key_color")) {
+        match v {
+            Value::Bool(false) | Value::Null => {}
+            Value::Bool(true) => {
+                chroma = Some(ChromaKey { color: "0x00FF00".into(), similarity: 0.3, blend: 0.1, despill: true });
+            }
+            Value::String(s) => {
+                let low = s.trim().to_ascii_lowercase();
+                if !matches!(low.as_str(), "off" | "none" | "false" | "disabled") {
+                    chroma = Some(ChromaKey {
+                        color: normalize_key_color(&s)?,
+                        similarity: 0.3,
+                        blend: 0.1,
+                        despill: true,
+                    });
+                }
+            }
+            Value::Object(o) => {
+                let enabled = o.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                if enabled {
+                    let color_raw = o
+                        .get("color")
+                        .or_else(|| o.get("key_color"))
+                        .or_else(|| o.get("hex"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("0x00FF00");
+                    let color = normalize_key_color(color_raw)?;
+                    let similarity = match o.get("similarity").or_else(|| o.get("threshold")).or_else(|| o.get("tolerance")) {
+                        Some(v) => unit_f64(v, &format!("inputs[{idx}].chroma_key.similarity"), 0.3)?,
+                        None => 0.3,
+                    };
+                    let blend = match o.get("blend").or_else(|| o.get("softness")) {
+                        Some(v) => unit_f64(v, &format!("inputs[{idx}].chroma_key.blend"), 0.1)?,
+                        None => 0.1,
+                    };
+                    let despill = o.get("despill").and_then(Value::as_bool).unwrap_or(true);
+                    chroma = Some(ChromaKey { color, similarity: similarity.max(1e-5), blend, despill });
+                }
+            }
+            _ => return Err(format!("inputs[{idx}].chroma_key must be a boolean, string or object")),
+        }
+    }
+    if chroma.is_some() {
+        // Top-level overrides for chroma tuning.
+        if let Some(c) = chroma.take() {
+            let similarity = match l.get("key_similarity").or_else(|| l.get("similarity")) {
+                Some(v) => unit_f64(v, &format!("inputs[{idx}].key_similarity"), c.similarity)?,
+                None => c.similarity,
+            };
+            let blend = match l.get("key_blend").or_else(|| l.get("blend")) {
+                Some(v) => unit_f64(v, &format!("inputs[{idx}].key_blend"), c.blend)?,
+                None => c.blend,
+            };
+            let despill = l.get("key_despill").and_then(Value::as_bool).unwrap_or(c.despill);
+            chroma = Some(ChromaKey { color: c.color, similarity: similarity.max(1e-5), blend, despill });
+        }
+    }
+
+    if let Some(v) = l.get("luma_key") {
+        match v {
+            Value::Bool(false) | Value::Null => {}
+            Value::Bool(true) => {
+                luma = Some(LumaKey { threshold: 0.1, tolerance: 0.1, softness: 0.0 });
+            }
+            Value::String(s) => {
+                let low = s.trim().to_ascii_lowercase();
+                if !matches!(low.as_str(), "off" | "none" | "false" | "disabled") {
+                    luma = Some(LumaKey { threshold: 0.1, tolerance: 0.1, softness: 0.0 });
+                }
+            }
+            Value::Object(o) => {
+                let enabled = o.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                if enabled {
+                    let threshold = match o.get("threshold") {
+                        Some(v) => unit_f64(v, &format!("inputs[{idx}].luma_key.threshold"), 0.1)?,
+                        None => 0.1,
+                    };
+                    let tolerance = match o.get("tolerance") {
+                        Some(v) => unit_f64(v, &format!("inputs[{idx}].luma_key.tolerance"), 0.1)?,
+                        None => 0.1,
+                    };
+                    let softness = match o.get("softness") {
+                        Some(v) => unit_f64(v, &format!("inputs[{idx}].luma_key.softness"), 0.0)?,
+                        None => 0.0,
+                    };
+                    luma = Some(LumaKey { threshold, tolerance, softness });
+                }
+            }
+            _ => return Err(format!("inputs[{idx}].luma_key must be a boolean, string or object")),
+        }
+    }
+    if let Some(v) = l.get("preserve_alpha").or_else(|| l.get("alpha")) {
+        preserve_alpha = v.as_bool().ok_or_else(|| format!("inputs[{idx}].preserve_alpha must be a boolean"))?;
+    }
+    if chroma.is_none() && luma.is_none() && !preserve_alpha {
+        Ok(None)
+    } else {
+        Ok(Some(LayerKeying { chroma, luma, preserve_alpha }))
+    }
 }
 
 impl LayerInput {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "path": self.path,
             "x": self.x,
             "y": self.y,
             "width": self.width,
             "height": self.height,
-        })
+        });
+        if let Some(k) = &self.keying {
+            if let Some(obj) = v.as_object_mut() {
+                if let Some(c) = &k.chroma {
+                    obj.insert("chroma_key".into(), json!(true));
+                    obj.insert("key_color".into(), json!(c.color));
+                    obj.insert("key_similarity".into(), json!(c.similarity));
+                    obj.insert("key_blend".into(), json!(c.blend));
+                    obj.insert("key_despill".into(), json!(c.despill));
+                }
+                if let Some(l) = &k.luma {
+                    obj.insert("luma_key".into(), json!({
+                        "threshold": l.threshold, "tolerance": l.tolerance, "softness": l.softness
+                    }));
+                }
+                if k.preserve_alpha {
+                    obj.insert("preserve_alpha".into(), json!(true));
+                }
+            }
+        }
+        v
     }
 }
 
@@ -55,6 +250,7 @@ pub fn parse_layer_inputs(value: &Value) -> Result<Vec<LayerInput>, String> {
             y: l.get("y").and_then(Value::as_i64).unwrap_or(0) as i32,
             width: l.get("width").and_then(Value::as_u64).map(|v| v as u32),
             height: l.get("height").and_then(Value::as_u64).map(|v| v as u32),
+            keying: parse_layer_keying(l, i)?,
         });
     }
     Ok(inputs)
@@ -291,15 +487,38 @@ pub fn render_composite_with_options(
         for (i, input) in inputs.iter().enumerate() {
             let idx = i + 1;
             let label = format!("l{i}");
-            if let (Some(w), Some(h)) = (input.width, input.height) {
-                filter.push_str(&format!(
-                    ";[{idx}:v]scale={w}:{h},format=yuv420p,setpts=PTS-STARTPTS[{label}]"
-                ));
+            let mut chain = format!("[{idx}:v]");
+            if let Some(k) = &input.keying {
+                if let Some(c) = &k.chroma {
+                    chain.push_str(&format!(
+                        "format=rgba,colorkey={}:{}:{}",
+                        c.color, c.similarity, c.blend
+                    ));
+                    if c.despill {
+                        let low = c.color.to_ascii_lowercase();
+                        let dtype = if low == "blue" || low == "0x0000FF" { "blue" } else { "green" };
+                        chain.push_str(&format!(",despill=type={dtype}"));
+                    }
+                    chain.push_str(",format=yuva420p");
+                } else if let Some(l) = &k.luma {
+                    chain.push_str(&format!(
+                        "format=yuva420p,lumakey={}:{}:{}",
+                        l.threshold, l.tolerance, l.softness
+                    ));
+                } else if k.preserve_alpha {
+                    chain.push_str("format=yuva420p");
+                } else {
+                    chain.push_str("format=yuv420p");
+                }
             } else {
-                filter.push_str(&format!(
-                    ";[{idx}:v]format=yuv420p,setpts=PTS-STARTPTS[{label}]"
-                ));
+                chain.push_str("format=yuv420p");
             }
+            if let (Some(w), Some(h)) = (input.width, input.height) {
+                chain.push_str(&format!(",scale={w}:{h}"));
+            }
+            chain.push_str(&format!(",setpts=PTS-STARTPTS[{label}]"));
+            filter.push(';');
+            filter.push_str(&chain);
             let next = format!("o{i}");
             filter.push_str(&format!(
                 ";[{prev}][{label}]overlay=x={}:y={}:shortest=0[{next}]",
@@ -397,8 +616,8 @@ mod tests {
         make_png(&blue, "blue");
         let out = tmp.join("program.mp4");
         let inputs = vec![
-            LayerInput { path: red.display().to_string(), x: 0, y: 0, width: Some(160), height: Some(90) },
-            LayerInput { path: blue.display().to_string(), x: 100, y: 50, width: Some(100), height: Some(100) },
+            LayerInput { path: red.display().to_string(), x: 0, y: 0, width: Some(160), height: Some(90), keying: None },
+            LayerInput { path: blue.display().to_string(), x: 100, y: 50, width: Some(100), height: Some(100), keying: None },
         ];
         let report = render_composite(320, 180, 1.0, 25, &inputs, &out).unwrap();
         assert_eq!(report["layers"], 2);
@@ -410,7 +629,65 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "320,180");
-        assert!(render_composite(320, 180, 1.0, 25, &[LayerInput { path: tmp.join("missing.png").display().to_string(), x: 0, y: 0, width: None, height: None }], &out).is_err());
+        assert!(render_composite(320, 180, 1.0, 25, &[LayerInput { path: tmp.join("missing.png").display().to_string(), x: 0, y: 0, width: None, height: None, keying: None }], &out).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn chroma_luma_and_alpha_keying_parse_and_render() {
+        let tmp = std::env::temp_dir().join(format!("os-program-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let key_png = tmp.join("green_redbox.png");
+        let status = Command::new(ffmpeg())
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x00FF00:s=160x90"])
+            .args(["-vf", "drawbox=x=40:y=20:w=40:h=40:color=red:t=fill", "-frames:v", "1"])
+            .arg(&key_png)
+            .status()
+            .expect("ffmpeg available");
+        assert!(status.success());
+        let parsed = parse_layer_inputs(&json!([{
+            "path": key_png.display().to_string(),
+            "x": 0, "y": 0,
+            "chroma_key": {"color": "green", "similarity": 0.35, "blend": 0.1, "despill": true}
+        }]))
+        .unwrap();
+        assert_eq!(parsed.len(), 1);
+        let keying = parsed[0].keying.as_ref().expect("keying parsed");
+        let chroma = keying.chroma.as_ref().expect("chroma parsed");
+        assert_eq!(chroma.color, "green");
+        assert!((chroma.similarity - 0.35).abs() < 1e-9);
+        assert!(chroma.despill);
+        // Luma + alpha parse validation.
+        let parsed2 = parse_layer_inputs(&json!([{
+            "path": key_png.display().to_string(),
+            "luma_key": {"threshold": 0.2, "tolerance": 0.15, "softness": 0.05},
+            "preserve_alpha": true
+        }]))
+        .unwrap();
+        let k2 = parsed2[0].keying.as_ref().unwrap();
+        assert!(k2.luma.is_some() && k2.preserve_alpha);
+        assert!(parse_layer_inputs(&json!([{"path": key_png.display().to_string(), "chroma_key": {"color": "bad color!"}}])).is_err());
+        assert!(parse_layer_inputs(&json!([{"path": key_png.display().to_string(), "key_color": "#00FF00", "key_similarity": 2.0}])).is_err());
+
+        let out = tmp.join("keyed.mp4");
+        let report = render_composite(320, 180, 0.8, 25, &parsed, &out).expect("keyed composite");
+        assert_eq!(report["ok"], true);
+        let raw = Command::new(ffmpeg())
+            .args(["-hide_banner", "-loglevel", "error", "-ss", "0.2", "-i"])
+            .arg(&out)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+            .output()
+            .unwrap();
+        assert!(raw.status.success());
+        let px = |x: usize, y: usize| -> (u8, u8, u8) {
+            let o = (y * 320 + x) * 3;
+            (raw.stdout[o], raw.stdout[o + 1], raw.stdout[o + 2])
+        };
+        let bg = px(10, 10);
+        assert!(bg.0 < 40 && bg.1 < 40 && bg.2 < 40, "green screen should be keyed out to black, got {bg:?}");
+        let box_px = px(60, 40);
+        assert!(box_px.0 > 140 && box_px.1 < 120, "red box should remain visible, got {box_px:?}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

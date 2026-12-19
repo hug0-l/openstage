@@ -90,6 +90,29 @@ below-normal priority. On Windows active jobs/threads are coordinated across pro
 through a named shared-memory table + mutex (`capacity.scope = "system-shared"`, dead PIDs cleaned);
 explicit `encoder` is strict and `device` is NVENC numeric index or `any`.
 
+## Stream destinations, keying and i18n
+
+- **Separate stream target and stream key**: `POST /api/v1/actions/output` `add-destination` /
+  `start-broadcast` accept `{"target":"rtmp://host/app","stream_key":"abc","protocol":"rtmp"}`
+  (aliases `stream_target`, `streamKey`, `key`; legacy combined `destination` remains accepted).
+  Output state exposes `destinationEntries` with `target`, `streamKey`, `protocol`, `hasStreamKey`
+  while keeping the composed `destinations` list. Composition: RTMP/RTMPS/HLS/DASH/RTSP join
+  `target + "/" + stream_key`; SRT/RIST append percent-encoded `streamid=`; UDP/RTP/MPEG-TS/TCP/
+  WebRTC require the token inside the target and reject a separate key. Recognized protocol names:
+  `rtmp`, `rtmps`, `srt`, `rist`, `hls`, `dash`, `rtsp`, `udp`, `rtp`, `mpegts`, `tcp`, `webrtc`
+  (auto-detected from target scheme/path unless `protocol` is supplied). HLS/DASH targets use the
+  HTTP/HTTPS URL scheme; WebRTC covers `webrtc://`, `whip://` and `whep://`.
+- **Program keying**: compositor layers accept `chroma_key` / `key_color` (name, `#RRGGBB` or
+  `0xRRGGBB`; similarity/blend 0..1; optional despill), `luma_key` (`threshold`, `tolerance`,
+  `softness` 0..1) and `preserve_alpha`/`alpha` for RGBA sources. Studio Tools text syntax adds an
+  optional sixth field: `path|x|y|w|h|chroma:green:0.30:0.10`, `...|luma:0.10:0.10:0.0`, or
+  `...|alpha`. Chroma uses ffmpeg `colorkey` + `despill`; luma uses `lumakey`; keyed layers are
+  composited with alpha.
+- **Traditional Chinese UI**: the GUI language selector switches between English and 繁體中文
+  (`zh-Hant`, persisted in `localStorage` key `openstage.gui.lang`; Chinese browser locales default
+  to Traditional Chinese). The translation layer covers navigation, Output Settings, destination
+  protocol/key fields, Studio Tools and keying hints; dynamic backend error strings remain in English.
+
 ## License
 OpenStage source code is licensed under the Apache License 2.0 (see `LICENSE`). This is the
 project's open-source license; the application itself has no product licensing or activation

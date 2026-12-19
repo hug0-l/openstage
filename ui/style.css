@@ -1639,3 +1639,9 @@ body.prefs-compact-shots .layer-row { padding-top: 8px; padding-bottom: 8px; }
 .studio-section { border: 1px solid var(--line, #2a3140); border-radius: 10px; padding: 12px 14px; }
 .studio-section textarea.input { width: 100%; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .studio-section .btn-row { margin-top: 8px; flex-wrap: wrap; }
+.lang-select { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--muted); }
+.lang-select select { height: 32px; background: rgba(8, 12, 19, 0.6); color: var(--text); border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 6px; font-size: 11px; }
+.dest-add-form { flex-wrap: wrap; }
+.dest-add-form #dest-input { flex: 1 1 100%; }
+.dest-add-form #dest-key-input { flex: 1 1 58%; min-width: 150px; }
+.dest-add-form #dest-protocol-select { flex: 0 1 150px; min-width: 120px; height: 38px; background: rgba(8, 12, 19, 0.6); color: var(--text); border: 1px solid var(--line-strong); border-radius: 10px; font-size: 12px; }

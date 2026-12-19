@@ -71,6 +71,7 @@ pub fn state_outputs(out: &OutputState) -> Value {
         "recordingPath": out.recording_path,
         "activeDestination": out.active_stream_destination,
         "destinations": out.destinations,
+        "destinationEntries": out.destination_entries.iter().map(|e| e.to_json()).collect::<Vec<_>>(),
         "activeRecording": out.active_recording().map(|r| json!({
             "path": r.path, "startedMs": r.started_ms
         })),

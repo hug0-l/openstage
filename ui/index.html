@@ -198,6 +198,13 @@
           <span class="conn-dot" aria-hidden="true"></span>
           <span id="connection-label">Connecting…</span>
         </div>
+        <label class="lang-select" for="ui-language" title="Interface language / 介面語言">
+          <span>Language</span>
+          <select id="ui-language" aria-label="Interface language">
+            <option value="en">English</option>
+            <option value="zh-Hant">繁體中文</option>
+          </select>
+        </label>
         <button class="btn btn-toolbar" id="open-output-settings" type="button" data-cmd="output-settings">Output Settings</button>
   <button class="btn btn-toolbar" id="open-studio-tools" type="button" title="Program render, stinger render, multistream and audio analysis">Studio Tools</button>
       </div>
@@ -507,10 +514,27 @@
         <div class="section-label">Destination detail</div>
         <div class="dest-detail" id="dest-detail"></div>
 
-        <form class="field-row field-row-tight" id="dest-form" autocomplete="off">
-          <input class="input" id="dest-input" type="text" placeholder="rtmp://studio/live" spellcheck="false" autocomplete="off" aria-label="New streaming destination">
+        <form class="field-row field-row-tight dest-add-form" id="dest-form" autocomplete="off">
+          <input class="input" id="dest-input" type="text" placeholder="Stream target: rtmp://host/app, srt://host:port, HLS URL, udp://host:port…" spellcheck="false" autocomplete="off" aria-label="Stream target">
+          <input class="input" id="dest-key-input" type="password" placeholder="Stream key (separate entry; optional if target already includes it)" spellcheck="false" autocomplete="new-password" aria-label="Stream key">
+          <select class="input" id="dest-protocol-select" aria-label="Stream protocol">
+            <option value="auto">Auto protocol</option>
+            <option value="rtmp">RTMP</option>
+            <option value="rtmps">RTMPS</option>
+            <option value="srt">SRT</option>
+            <option value="rist">RIST</option>
+            <option value="hls">HLS</option>
+            <option value="dash">DASH</option>
+            <option value="rtsp">RTSP</option>
+            <option value="udp">UDP (MPEG-TS)</option>
+            <option value="rtp">RTP</option>
+            <option value="mpegts">MPEG-TS (UDP/TCP)</option>
+            <option value="tcp">TCP</option>
+            <option value="webrtc">WebRTC (WHIP/WHEP)</option>
+          </select>
           <button class="btn btn-primary" id="dest-add-btn" type="submit">Add</button>
         </form>
+        <p class="field-hint" id="dest-protocol-hint">Stream target and stream key are entered separately. RTMP/RTMPS joins target + key; SRT/RIST uses streamid=; HLS/DASH/RTSP/WebRTC tokens depend on the target URL.</p>
 
         <div class="divider"></div>
 
@@ -760,8 +784,8 @@
     <div class="recordings-body studio-grid">
       <section class="studio-section" aria-label="Program compositor">
         <h3 class="panel-heading">Program compositor (ffmpeg)</h3>
-        <p class="panel-note">One layer per line: path|x|y|width|height. Configured inputs make Start Broadcast and Record render a real MP4 preview.</p>
-        <textarea class="input" id="studio-program-inputs" rows="3" spellcheck="false" placeholder="C:\media\layer1.png|0|0|640|360"></textarea>
+        <p class="panel-note">One layer per line: path|x|y|width|height[|chroma:color:similarity:blend | luma:threshold:tolerance:softness | alpha]. Chroma key accepts color names or hex; alpha preserves PNG/WebM transparency. Configured inputs make Start Broadcast and Record render a real MP4 preview.</p>
+        <textarea class="input" id="studio-program-inputs" rows="3" spellcheck="false" placeholder="C:\media\layer1.png|0|0|640|360&#10;green_key.mp4|0|0|640|360|chroma:green:0.30:0.10"></textarea>
         <div class="prefs-grid prefs-grid-3">
           <label class="field"><span class="field-label">Out (mp4)</span><input class="input" id="studio-program-out" type="text" spellcheck="false"></label>
           <label class="field"><span class="field-label">Width</span><input class="input" id="studio-program-width" type="number" value="640" min="16" max="7680"></label>

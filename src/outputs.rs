@@ -23,6 +23,197 @@ impl Recording {
     }
 }
 
+/// Streaming protocols recognized for output destinations.
+pub const STREAM_PROTOCOLS: [&str; 12] = [
+    "rtmp", "rtmps", "srt", "rist", "hls", "dash", "rtsp", "udp", "rtp", "mpegts", "tcp", "webrtc",
+];
+
+/// One registered destination, keeping the user-entered stream target and
+/// stream key separate from the composed destination URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DestinationEntry {
+    pub destination: String,
+    pub target: String,
+    pub stream_key: String,
+    pub protocol: String,
+}
+
+impl DestinationEntry {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "destination": self.destination,
+            "target": self.target,
+            "streamKey": self.stream_key,
+            "protocol": self.protocol,
+            "hasStreamKey": !self.stream_key.is_empty(),
+        })
+    }
+}
+
+/// Parse a protocol name or alias. Returns the canonical lowercase name.
+pub fn parse_protocol_name(name: &str) -> Result<&'static str, String> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "rtmp" => Ok("rtmp"),
+        "rtmps" => Ok("rtmps"),
+        "srt" => Ok("srt"),
+        "rist" => Ok("rist"),
+        "hls" => Ok("hls"),
+        "dash" => Ok("dash"),
+        "rtsp" | "rtsps" => Ok("rtsp"),
+        "udp" => Ok("udp"),
+        "rtp" => Ok("rtp"),
+        "mpegts" | "mpeg-ts" | "ts" => Ok("mpegts"),
+        "tcp" => Ok("tcp"),
+        "webrtc" | "whip" | "whep" => Ok("webrtc"),
+        other => Err(format!(
+            "unsupported protocol '{other}' (supported: {})",
+            STREAM_PROTOCOLS.join(", ")
+        )),
+    }
+}
+
+/// Infer the streaming protocol from the target URL scheme/path.
+pub fn detect_protocol(target: &str) -> Option<&'static str> {
+    let lower = target.trim().to_ascii_lowercase();
+    let (scheme, rest) = lower.split_once("://")?;
+    if rest.trim().is_empty() || target.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    match scheme {
+        "rtmp" => Some("rtmp"),
+        "rtmps" => Some("rtmps"),
+        "srt" => Some("srt"),
+        "rist" => Some("rist"),
+        "rtsp" | "rtsps" => Some("rtsp"),
+        "udp" => Some("udp"),
+        "rtp" => Some("rtp"),
+        "tcp" => Some("tcp"),
+        "webrtc" | "whip" | "whep" => Some("webrtc"),
+        "http" | "https" => {
+            let path = rest.split(['?', '#']).next().unwrap_or(rest);
+            if path.ends_with(".mpd") {
+                Some("dash")
+            } else {
+                Some("hls")
+            }
+        }
+        _ => None,
+    }
+}
+
+fn protocol_scheme_compatible(protocol: &str, target: &str) -> bool {
+    let lower = target.trim().to_ascii_lowercase();
+    match protocol {
+        "rtmp" => lower.starts_with("rtmp://"),
+        "rtmps" => lower.starts_with("rtmps://"),
+        "srt" => lower.starts_with("srt://"),
+        "rist" => lower.starts_with("rist://"),
+        "hls" | "dash" => lower.starts_with("http://") || lower.starts_with("https://"),
+        "rtsp" => lower.starts_with("rtsp://") || lower.starts_with("rtsps://"),
+        "udp" => lower.starts_with("udp://"),
+        "rtp" => lower.starts_with("rtp://"),
+        "mpegts" => lower.starts_with("udp://") || lower.starts_with("tcp://") || lower.starts_with("mpegts://"),
+        "tcp" => lower.starts_with("tcp://"),
+        "webrtc" => {
+            lower.starts_with("webrtc://") || lower.starts_with("whip://") || lower.starts_with("whep://")
+        }
+        _ => false,
+    }
+}
+
+fn encode_query_value(value: &str) -> String {
+    let mut out = String::new();
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Validate and compose a stream target + separate stream key for `protocol`
+/// (auto-detected from the target when `protocol` is `None`).
+///
+/// * RTMP/RTMPS/HLS/DASH/RTSP: `target + "/" + stream_key` when key is present.
+/// * SRT/RIST: appends `?streamid=<key>` (or `&streamid=`), percent-encoded.
+/// * UDP/RTP/MPEGTS/TCP/WebRTC: no path key; key must be empty.
+pub fn compose_stream_destination(
+    target: &str,
+    stream_key: &str,
+    protocol: Option<&str>,
+) -> Result<DestinationEntry, String> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err("stream target is required".into());
+    }
+    if target.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("stream target must not contain whitespace or control characters".into());
+    }
+    if !target.contains("://") {
+        return Err(
+            "stream target must include a scheme (rtmp://, rtmps://, srt://, rist://, http(s)://, rtsp://, udp://, rtp://, tcp://, webrtc://)"
+                .into(),
+        );
+    }
+    let inferred = detect_protocol(target).ok_or_else(|| {
+        format!(
+            "unsupported or invalid stream target scheme (supported: {})",
+            STREAM_PROTOCOLS.join(", ")
+        )
+    })?;
+    let proto = match protocol.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) if p.eq_ignore_ascii_case("auto") => inferred,
+        Some(p) => {
+            let parsed = parse_protocol_name(p)?;
+            if !protocol_scheme_compatible(parsed, target) {
+                return Err(format!(
+                    "protocol '{parsed}' is not compatible with target scheme '{target}'"
+                ));
+            }
+            parsed
+        }
+        None => inferred,
+    };
+    if !protocol_scheme_compatible(proto, target) {
+        return Err(format!(
+            "protocol '{proto}' is not compatible with target scheme '{target}'"
+        ));
+    }
+    let key = stream_key.trim();
+    if key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("stream key must not contain whitespace or control characters".into());
+    }
+    let destination = if key.is_empty() {
+        target.to_string()
+    } else {
+        match proto {
+            "rtmp" | "rtmps" | "hls" | "dash" | "rtsp" => {
+                format!("{}/{}", target.trim_end_matches('/'), key.trim_matches('/'))
+            }
+            "srt" | "rist" => {
+                if target.to_ascii_lowercase().contains("streamid=") {
+                    return Err("stream target already contains streamid=; leave stream key empty or remove it from the target".into());
+                }
+                let sep = if target.contains('?') { '&' } else { '?' };
+                format!("{target}{sep}streamid={}", encode_query_value(key))
+            }
+            _ => {
+                return Err(format!(
+                    "stream key is not supported for protocol '{proto}'; provide the full target URL and leave stream key empty"
+                ));
+            }
+        }
+    };
+    Ok(DestinationEntry {
+        destination,
+        target: target.to_string(),
+        stream_key: key.to_string(),
+        protocol: proto.to_string(),
+    })
+}
+
 /// Aggregated output/session state. Broadcast and record-to-disk are independent
 /// toggles; at most one multistream destination is active at any time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +230,8 @@ pub struct OutputState {
     pub snapshots: Vec<String>,
     pub active_stream_destination: Option<String>,
     pub destinations: Vec<String>,
+    /// Structured destination records (target + separate stream key + protocol).
+    pub destination_entries: Vec<DestinationEntry>,
 }
 
 impl Default for OutputState {
@@ -58,6 +251,7 @@ impl OutputState {
             snapshots: Vec::new(),
             active_stream_destination: None,
             destinations: Vec::new(),
+            destination_entries: Vec::new(),
         }
     }
 
@@ -68,7 +262,40 @@ impl OutputState {
             return false;
         }
         self.destinations.push(dest.to_string());
+        let protocol = detect_protocol(dest).unwrap_or("custom").to_string();
+        self.destination_entries.push(DestinationEntry {
+            destination: dest.to_string(),
+            target: dest.to_string(),
+            stream_key: String::new(),
+            protocol,
+        });
         true
+    }
+
+    /// Register a destination from a separate stream target and stream key.
+    /// Returns the composed destination URL.
+    pub fn add_stream_destination(
+        &mut self,
+        target: &str,
+        stream_key: &str,
+        protocol: Option<&str>,
+    ) -> Result<String, String> {
+        let entry = compose_stream_destination(target, stream_key, protocol)?;
+        if self.destinations.iter().any(|d| d == &entry.destination) {
+            return Err(format!(
+                "destination '{}' was not added (already registered)",
+                entry.destination
+            ));
+        }
+        let dest = entry.destination.clone();
+        self.destinations.push(dest.clone());
+        self.destination_entries.push(entry);
+        Ok(dest)
+    }
+
+    /// Structured entry for a registered destination.
+    pub fn destination_entry(&self, dest: &str) -> Option<&DestinationEntry> {
+        self.destination_entries.iter().find(|e| e.destination == dest)
     }
 
     /// Start network broadcast to `dest`. Unknown destinations are rejected.
@@ -188,6 +415,7 @@ impl OutputState {
             "recording_markers": self.recording_markers,
             "active_stream_destination": self.active_stream_destination,
             "destinations": self.destinations,
+            "destinationEntries": self.destination_entries.iter().map(DestinationEntry::to_json).collect::<Vec<_>>(),
         })
     }
 }
@@ -421,5 +649,58 @@ mod tests {
         assert_eq!(v["recordings"][0]["stopped_ms"], json!(600));
         assert_eq!(v["recordings"][0]["active"], json!(false));
         assert_eq!(v["recordings"][0]["duration_ms"], json!(500));
+    }
+
+    #[test]
+    fn separate_target_and_stream_key_protocols() {
+        let e = compose_stream_destination("rtmp://studio:1935/live", "key123", None).unwrap();
+        assert_eq!(e.destination, "rtmp://studio:1935/live/key123");
+        assert_eq!(e.target, "rtmp://studio:1935/live");
+        assert_eq!(e.stream_key, "key123");
+        assert_eq!(e.protocol, "rtmp");
+
+        let e = compose_stream_destination("rtmps://studio/live", "abc", Some("rtmps")).unwrap();
+        assert_eq!(e.destination, "rtmps://studio/live/abc");
+        assert_eq!(e.protocol, "rtmps");
+
+        let e = compose_stream_destination("srt://studio:9000?mode=caller", "stream-1&x", None).unwrap();
+        assert_eq!(e.destination, "srt://studio:9000?mode=caller&streamid=stream-1%26x");
+        assert_eq!(e.protocol, "srt");
+        let e = compose_stream_destination("rist://studio:9000", "r1", None).unwrap();
+        assert_eq!(e.destination, "rist://studio:9000?streamid=r1");
+        assert_eq!(e.protocol, "rist");
+
+        let e = compose_stream_destination("https://cdn.example/live", "hls-key", None).unwrap();
+        assert_eq!(e.destination, "https://cdn.example/live/hls-key");
+        assert_eq!(e.protocol, "hls");
+        let e = compose_stream_destination("https://cdn.example/live/manifest.mpd", "", None).unwrap();
+        assert_eq!(e.protocol, "dash");
+        assert_eq!(compose_stream_destination("rtsp://cam/stream", "", None).unwrap().protocol, "rtsp");
+        assert_eq!(compose_stream_destination("udp://239.0.0.1:5000", "", None).unwrap().protocol, "udp");
+        assert_eq!(compose_stream_destination("rtp://239.0.0.1:5002", "", None).unwrap().protocol, "rtp");
+        assert_eq!(compose_stream_destination("tcp://host:9000", "", Some("mpegts")).unwrap().protocol, "mpegts");
+        assert_eq!(compose_stream_destination("whip://host/app", "", None).unwrap().protocol, "webrtc");
+        assert!(compose_stream_destination("udp://239.0.0.1:5000", "nope", None).is_err());
+        assert!(compose_stream_destination("rtmp://studio/live", "a b", None).is_err());
+        assert!(compose_stream_destination("rtmp://studio/live", "", Some("srt")).is_err());
+        assert!(compose_stream_destination("srt://h:9000?streamid=x", "y", None).is_err());
+        assert!(compose_stream_destination("ftp://host/x", "", None).is_err());
+
+        let mut s = OutputState::new();
+        let d = s.add_stream_destination("rtmp://studio/live", "secret", None).unwrap();
+        assert_eq!(d, "rtmp://studio/live/secret");
+        assert_eq!(s.destinations, vec![d.clone()]);
+        assert!(s.add_stream_destination("rtmp://studio/live", "secret", None).is_err());
+        let entry = s.destination_entry(&d).unwrap();
+        assert_eq!(entry.target, "rtmp://studio/live");
+        assert_eq!(entry.stream_key, "secret");
+        assert_eq!(entry.protocol, "rtmp");
+        s.start_broadcast(&d).unwrap();
+        assert_eq!(s.active_stream_destination.as_deref(), Some(d.as_str()));
+        let v = s.to_json();
+        assert_eq!(v["destinationEntries"][0]["target"], json!("rtmp://studio/live"));
+        assert_eq!(v["destinationEntries"][0]["streamKey"], json!("secret"));
+        assert_eq!(v["destinationEntries"][0]["protocol"], json!("rtmp"));
+        assert_eq!(v["destinationEntries"][0]["hasStreamKey"], json!(true));
     }
 }

@@ -1169,22 +1169,10 @@ impl ServerState {
             let height = o.get("height").and_then(Value::as_u64).unwrap_or(1080) as u32;
             let duration = o.get("duration_secs").and_then(Value::as_f64).unwrap_or(1.0);
             let fps = o.get("fps").and_then(Value::as_u64).unwrap_or(25) as u32;
-            let mut inputs = Vec::new();
-            for (i, layer) in layers_v.iter().enumerate() {
-                let Some(l) = layer.as_object() else {
-                    return (400, json!({ "error": format!("inputs[{i}] must be an object") }));
-                };
-                let Some(path) = l.get("path").and_then(Value::as_str) else {
-                    return (400, json!({ "error": format!("inputs[{i}].path is required") }));
-                };
-                inputs.push(crate::program::LayerInput {
-                    path: path.to_string(),
-                    x: l.get("x").and_then(Value::as_i64).unwrap_or(0) as i32,
-                    y: l.get("y").and_then(Value::as_i64).unwrap_or(0) as i32,
-                    width: l.get("width").and_then(Value::as_u64).map(|v| v as u32),
-                    height: l.get("height").and_then(Value::as_u64).map(|v| v as u32),
-                });
-            }
+            let inputs = match crate::program::parse_layer_inputs(&Value::Array(layers_v.clone())) {
+                Ok(v) => v,
+                Err(e) => return (400, json!({ "error": e })),
+            };
             let render_options = crate::program::render_options_from_json(o);
             return match crate::program::render_composite_with_options(
                 width,

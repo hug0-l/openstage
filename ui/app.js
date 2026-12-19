@@ -92,6 +92,8 @@
     outputDialog: $('output-settings-dialog'), broadcastChip: $('broadcast-chip'),
     destCount: $('dest-count'), destList: $('dest-list'), destDetail: $('dest-detail'),
     destForm: $('dest-form'), destInput: $('dest-input'), destAddBtn: $('dest-add-btn'),
+    destKeyInput: $('dest-key-input'), destProtocolSelect: $('dest-protocol-select'), destProtocolHint: $('dest-protocol-hint'),
+    uiLanguage: $('ui-language'),
     outputAddFocus: $('output-add-focus'), broadcastStop: $('broadcast-stop'),
     recordToggle: $('record-toggle'), recordToggleLabel: $('record-toggle-label'),
     recordTimer: $('record-timer'), recordDetail: $('record-detail'),
@@ -142,6 +144,174 @@
     studioMeters: $('studio-meters'), studioAvSync: $('studio-av-sync'), studioTransitionBank: $('studio-transition-bank'),
     toast: $('toast')
   };
+
+  /* ---------- i18n (English / Traditional Chinese) ---------- */
+  var I18N_KEY = 'openstage.gui.lang';
+  var UI_LANG = 'en';
+  var I18N_ZH_HANT = {
+    'Language': '語言',
+    'Interface language': '介面語言',
+    'Live production console': '直播製作控制台',
+    'Open .wcst': '開啟 .wcst',
+    'Load': '載入',
+    'Document': '文件',
+    'Connecting…': '連線中…',
+    'Connected': '已連線',
+    'Disconnected': '未連線',
+    'Output Settings': '輸出設定',
+    'Studio Tools': '工作室工具',
+    'Close Output Settings': '關閉輸出設定',
+    'Close Studio Tools': '關閉工作室工具',
+    'Close Preferences': '關閉偏好設定',
+    'Close': '關閉',
+    'Stream': '串流',
+    'Record': '錄製',
+    'Off': '關閉',
+    'On': '開啟',
+    'Live + Preview': '直播 + 預覽',
+    'Preview Only': '僅預覽',
+    'Live Only': '僅直播',
+    'Destinations': '輸出目的地',
+    'Destination detail': '目的地詳細資料',
+    'Destination': '目的地',
+    'Destination:': '目的地：',
+    'Name:': '名稱：',
+    'State:': '狀態：',
+    'Active output:': '目前輸出：',
+    'Target:': '目標：',
+    'Stream key:': '串流金鑰：',
+    'Protocol:': '協定：',
+    'add': '新增',
+    'Add': '新增',
+    'Add…': '新增…',
+    'Select a destination to edit it on the right. Only one destination can be live at a time.':
+      '在右側選取目的地以檢視。同一時間僅能有一個目的地直播。',
+    'No destinations yet. Add one below, then select it to start broadcasting.':
+      '尚無輸出目的地。請在下方新增，然後選取以開始直播。',
+    'No destination selected. Add a destination below, then select it to start a broadcast.':
+      '尚未選取目的地。請在下方新增目的地，然後選取以開始直播。',
+    'Broadcasting': '直播中',
+    'Idle': '閒置',
+    'On air': '直播中',
+    'Off air': '未上線',
+    'Start broadcast': '開始直播',
+    'Stop broadcast': '停止直播',
+    'none': '無',
+    'Recording & capture': '錄製與擷取',
+    'Start recording': '開始錄製',
+    'Stop recording': '停止錄製',
+    'ISO record': 'ISO 錄製',
+    'Snapshot': '快照',
+    'Not recording.': '未錄製。',
+    'No snapshots taken.': '尚未拍攝快照。',
+    'Destination added: ': '已新增目的地：',
+    'Enter a stream target first.': '請先輸入串流目標。',
+    'Stream target': '串流目標',
+    'Stream key': '串流金鑰',
+    'Stream protocol': '串流協定',
+    'Auto protocol': '自動偵測協定',
+    'Stream target: rtmp://host/app, srt://host:port, HLS URL, udp://host:port…':
+      '串流目標：rtmp://host/app、srt://host:port、HLS URL、udp://host:port…',
+    'Stream key (separate entry; optional if target already includes it)':
+      '串流金鑰（分開輸入；若目標網址已含金鑰可留空）',
+    'Stream target and stream key are entered separately. RTMP/RTMPS joins target + key; SRT/RIST uses streamid=; HLS/DASH/RTSP/WebRTC tokens depend on the target URL.':
+      '串流目標與串流金鑰分開輸入。RTMP/RTMPS 會將目標與金鑰串接；SRT/RIST 使用 streamid=；HLS/DASH/RTSP/WebRTC 依目標網址格式處理。',
+    'Studio': '工作室',
+    'Program compositor (ffmpeg)': '節目合成器（ffmpeg）',
+    'One layer per line: path|x|y|width|height[|chroma:color:similarity:blend | luma:threshold:tolerance:softness | alpha]. Chroma key accepts color names or hex; alpha preserves PNG/WebM transparency. Configured inputs make Start Broadcast and Record render a real MP4 preview.':
+      '每行一個圖層：path|x|y|width|height[|chroma:color:similarity:blend | luma:threshold:tolerance:softness | alpha]。去背色鍵可使用顏色名稱或十六進位色碼；alpha 保留 PNG/WebM 透明度。設定輸入後，開始直播與錄製會輸出真實 MP4 預覽。',
+    'Out (mp4)': '輸出 (mp4)',
+    'Width': '寬度',
+    'Height': '高度',
+    'FPS': '影格率',
+    'Duration (s)': '長度（秒）',
+    'Configure inputs': '設定輸入',
+    'Render program preview': '輸出節目預覽',
+    'Stinger / transition': '轉場動畫 / 過場',
+    'Render stinger': '輸出轉場動畫',
+    'Multistream destinations': '多目的地串流',
+    'Controller base URL (optional, http only)': '控制器網址（選填，僅限本機代理）',
+    'Session id': '工作階段 ID',
+    'Region': '區域',
+    'Destination id': '目的地 ID',
+    'RTMP URL': 'RTMP 網址',
+    'RTMP key': 'RTMP 金鑰',
+    'Apply base URL': '套用控制器網址',
+    'Create session': '建立工作階段',
+    'Add destination': '新增目的地',
+    'Start': '開始',
+    'Check': '檢查',
+    'Stop': '停止',
+    'Delete session': '刪除工作階段',
+    'Audio analysis, meters & A/V sync': '音訊分析、音量表與影音同步',
+    'WAV / media file': 'WAV / 媒體檔案',
+    'Feed latency governor': '送入延遲調節器',
+    'Analyze audio': '分析音訊',
+    'Language': '語言',
+    'Language and UI': '語言與介面',
+    'Name:': '名稱：',
+    'State:': '狀態：',
+    'Destination:': '目的地：'
+  };
+
+  function detectLanguage() {
+    var stored = null;
+    try { stored = window.localStorage.getItem(I18N_KEY); } catch (e) { stored = null; }
+    if (stored === 'en' || stored === 'zh-Hant') return stored;
+    var nav = String((navigator && navigator.language) || 'en').toLowerCase();
+    return nav.indexOf('zh') === 0 ? 'zh-Hant' : 'en';
+  }
+
+  function t(text) {
+    if (UI_LANG === 'zh-Hant' && Object.prototype.hasOwnProperty.call(I18N_ZH_HANT, text)) {
+      return I18N_ZH_HANT[text];
+    }
+    return text;
+  }
+
+  function applyI18n(root) {
+    if (!root || UI_LANG !== 'zh-Hant') return;
+    var skipTags = { SCRIPT: 1, STYLE: 1, TEXTAREA: 1, CODE: 1, PRE: 1 };
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    var node;
+    while ((node = walker.nextNode())) {
+      var parent = node.parentNode;
+      if (!parent || skipTags[parent.nodeName]) continue;
+      var raw = node.nodeValue || '';
+      var key = raw.trim();
+      if (!key || !Object.prototype.hasOwnProperty.call(I18N_ZH_HANT, key)) continue;
+      var lead = raw.slice(0, raw.indexOf(key));
+      var trail = raw.slice(raw.indexOf(key) + key.length);
+      node.nodeValue = lead + I18N_ZH_HANT[key] + trail;
+    }
+    var attrs = ['placeholder', 'title', 'aria-label'];
+    var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (var i = 0; i < all.length; i++) {
+      var elm = all[i];
+      if (skipTags[elm.nodeName]) continue;
+      for (var a = 0; a < attrs.length; a++) {
+        var attr = attrs[a];
+        if (!elm.hasAttribute(attr)) continue;
+        var val = elm.getAttribute(attr);
+        if (Object.prototype.hasOwnProperty.call(I18N_ZH_HANT, val)) {
+          elm.setAttribute(attr, I18N_ZH_HANT[val]);
+        }
+      }
+    }
+  }
+
+  function initLanguage() {
+    UI_LANG = detectLanguage();
+    document.documentElement.lang = UI_LANG === 'zh-Hant' ? 'zh-Hant' : 'en';
+    if (el.uiLanguage) {
+      el.uiLanguage.value = UI_LANG;
+      el.uiLanguage.addEventListener('change', function () {
+        try { window.localStorage.setItem(I18N_KEY, el.uiLanguage.value); } catch (e) {}
+        window.location.reload();
+      });
+    }
+    applyI18n(document.body);
+  }
 
   var state = {
     stats: null, latency: null, outputs: null, streaming: null, speedtest: null, settings: null,
@@ -912,6 +1082,7 @@
     } else {
       dlg.setAttribute('open', '');
     }
+    applyI18n(dlg);
   }
 
   function openPrefsPage(page) {
@@ -1541,6 +1712,9 @@
     var broadcast = !!out.broadcast;
     var activeDest = out.activeDestination || null;
     var dests = Array.isArray(out.destinations) ? out.destinations : [];
+    var entryByDest = {};
+    var entries = Array.isArray(out.destinationEntries) ? out.destinationEntries : [];
+    for (var di = 0; di < entries.length; di++) { if (entries[di] && entries[di].destination) entryByDest[entries[di].destination] = entries[di]; }
     if (ui.selectedDestination != null && dests.indexOf(ui.selectedDestination) === -1) ui.selectedDestination = null;
     var selected = ui.selectedDestination;
 
@@ -1574,8 +1748,13 @@
       var actionBtn = selActive
         ? '<button class="btn btn-danger-ghost" type="button" data-action="stop-broadcast">Stop broadcast</button>'
         : '<button class="btn btn-primary" type="button" data-action="start-broadcast" data-destination="' + esc(selected) + '">Start broadcast</button>';
+      var selEntry = entryByDest[selected] || { destination: selected, target: selected, streamKey: '', protocol: '' };
+      var keyText = selEntry.streamKey ? '•••••••• (set)' : 'none';
       var detailHtml =
         '<div class="prop-row"><span class="prop-label">Name:</span><span class="prop-value" title="' + esc(selected) + '">' + esc(selected) + '</span></div>' +
+        '<div class="prop-row"><span class="prop-label">Target:</span><span class="prop-value prop-mono" title="' + esc(selEntry.target || '') + '">' + esc(selEntry.target || '') + '</span></div>' +
+        '<div class="prop-row"><span class="prop-label">Stream key:</span><span class="prop-value prop-mono">' + esc(keyText) + '</span></div>' +
+        '<div class="prop-row"><span class="prop-label">Protocol:</span><span class="prop-value prop-mono">' + esc((selEntry.protocol || 'custom').toUpperCase()) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Destination:</span><span class="prop-value prop-mono" title="' + esc(selected) + '">' + esc(selected) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">State:</span><span class="dest-state ' + stateClass + '">' + esc(stateText) + '</span></div>' +
         '<div class="prop-row"><span class="prop-label">Active output:</span><span class="prop-value prop-mono">' + esc(activeDest || 'none') + '</span></div>' +
@@ -1861,6 +2040,7 @@
     renderRaw();
     updateRecordTimer();
     if (el.recordingsDialog && el.recordingsDialog.open) renderRecordings();
+    applyI18n(document.body);
   }
 
   /* ---------- network ---------- */
@@ -2261,14 +2441,20 @@
     }
   }
 
-  async function onAddDestination(dest) {
+  async function onAddDestination(target, streamKey, protocol) {
     el.destAddBtn.disabled = true;
-    var data = await act('output', { action: 'add-destination', destination: dest });
+    var payload = { action: 'add-destination', target: target };
+    if (streamKey) payload.stream_key = streamKey;
+    if (protocol && protocol !== 'auto') payload.protocol = protocol;
+    var data = await act('output', payload);
     el.destAddBtn.disabled = false;
     if (data) {
+      var dest = data.destination || target;
       ui.selectedDestination = dest;
       el.destInput.value = '';
-      toast('Destination added: ' + dest, 'ok');
+      if (el.destKeyInput) el.destKeyInput.value = '';
+      if (el.destProtocolSelect) el.destProtocolSelect.value = 'auto';
+      toast(t('Destination added: ') + dest, 'ok');
     }
     await poll();
   }
@@ -2498,6 +2684,28 @@
       if (parts.length > 2 && parts[2].trim() !== '') layer.y = Number(parts[2]) || 0;
       if (parts.length > 3 && parts[3].trim() !== '') layer.width = Math.max(1, Number(parts[3]) || 0);
       if (parts.length > 4 && parts[4].trim() !== '') layer.height = Math.max(1, Number(parts[4]) || 0);
+      if (parts.length > 5 && parts[5].trim() !== '') {
+        var keySpec = parts[5].trim();
+        var lowSpec = keySpec.toLowerCase();
+        if (lowSpec === 'alpha' || lowSpec === 'alpha=1' || lowSpec === 'alpha:true') {
+          layer.preserve_alpha = true;
+        } else if (lowSpec.indexOf('chroma:') === 0) {
+          var cp = keySpec.split(':');
+          layer.chroma_key = {
+            color: cp[1] && cp[1].trim() ? cp[1].trim() : 'green',
+            similarity: cp[2] !== undefined && cp[2].trim() !== '' ? Number(cp[2]) : 0.3,
+            blend: cp[3] !== undefined && cp[3].trim() !== '' ? Number(cp[3]) : 0.1,
+            despill: cp[4] !== undefined ? !(cp[4].trim() === '0' || cp[4].trim().toLowerCase() === 'false') : true
+          };
+        } else if (lowSpec.indexOf('luma:') === 0) {
+          var lp = keySpec.split(':');
+          layer.luma_key = {
+            threshold: lp[1] !== undefined && lp[1].trim() !== '' ? Number(lp[1]) : 0.1,
+            tolerance: lp[2] !== undefined && lp[2].trim() !== '' ? Number(lp[2]) : 0.1,
+            softness: lp[3] !== undefined && lp[3].trim() !== '' ? Number(lp[3]) : 0.0
+          };
+        }
+      }
       out.push(layer);
     }
     return out;
@@ -2793,13 +3001,15 @@
 
   el.destForm.addEventListener('submit', function (ev) {
     ev.preventDefault();
-    var dest = el.destInput.value.trim();
-    if (!dest) {
-      toast('Enter a destination first.', 'error');
+    var target = el.destInput.value.trim();
+    var streamKey = el.destKeyInput ? el.destKeyInput.value.trim() : '';
+    var protocol = el.destProtocolSelect ? el.destProtocolSelect.value : 'auto';
+    if (!target) {
+      toast(t('Enter a stream target first.'), 'error');
       el.destInput.focus();
       return;
     }
-    onAddDestination(dest);
+    onAddDestination(target, streamKey, protocol);
   });
 
   el.outputAddFocus.addEventListener('click', function () {
@@ -2894,6 +3104,7 @@
 
   /* ---------- boot ---------- */
 
+  initLanguage();
   renderMeters({ preview: 0, master: 0 });
   renderConnection();
   renderHighlight();

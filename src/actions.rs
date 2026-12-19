@@ -656,8 +656,65 @@ fn write_recording_marker(
     Ok(marker.to_string_lossy().into_owned())
 }
 
+/// Parse a streaming destination request that may carry a separate `target` +
+/// `stream_key` (+ optional `protocol`) instead of a combined `destination`.
+fn parse_stream_target_request(
+    obj: &Map<String, Value>,
+) -> Result<Option<crate::outputs::DestinationEntry>, (u16, Value)> {
+    let target_value = obj
+        .get("target")
+        .or_else(|| obj.get("stream_target"))
+        .or_else(|| obj.get("streamTarget"));
+    let Some(tv) = target_value else { return Ok(None) };
+    let target = match tv {
+        Value::String(s) if !s.trim().is_empty() => s.trim().to_string(),
+        Value::String(_) => return Err(bad("'target' (stream target) must not be empty")),
+        _ => return Err(bad("'target' (stream target) must be a string")),
+    };
+    let mut key = String::new();
+    if let Some(kv) = obj
+        .get("stream_key")
+        .or_else(|| obj.get("streamKey"))
+        .or_else(|| obj.get("key"))
+    {
+        match kv {
+            Value::Null => {}
+            Value::String(s) => key = s.trim().to_string(),
+            _ => return Err(bad("'stream_key' must be a string")),
+        }
+    }
+    let protocol = match obj.get("protocol") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() || s.trim().eq_ignore_ascii_case("auto") => None,
+        Some(Value::String(s)) => Some(s.trim().to_string()),
+        Some(_) => return Err(bad("'protocol' must be a string")),
+    };
+    crate::outputs::compose_stream_destination(&target, &key, protocol.as_deref())
+        .map(Some)
+        .map_err(bad)
+}
+
+fn destination_response(
+    out: &crate::outputs::OutputState,
+    dest: &str,
+    entry: Option<&crate::outputs::DestinationEntry>,
+) -> Value {
+    let e = entry.or_else(|| out.destination_entry(dest));
+    match e {
+        Some(e) => json!({
+            "destination": dest,
+            "target": e.target,
+            "stream_key": e.stream_key,
+            "protocol": e.protocol,
+            "hasStreamKey": !e.stream_key.is_empty(),
+        }),
+        None => json!({ "destination": dest }),
+    }
+}
+
 /// `POST /api/v1/actions/output` — body
 /// `{"action": "add-destination"|"start-broadcast"|"stop-broadcast"|"toggle-record"|"iso-toggle"|"snapshot",
+///   "target"?: string, "stream_key"?: string, "protocol"?: string,
 ///   "destination"?: string, "time_ms"?: u64, "name"?: string}`.
 fn action_output(s: &mut Session, obj: &Map<String, Value>) -> (u16, Value) {
     let Some(action) = obj
@@ -673,11 +730,33 @@ fn action_output(s: &mut Session, obj: &Map<String, Value>) -> (u16, Value) {
             Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.trim().to_string()),
             Some(Value::String(_)) => Err(bad("'destination' must not be empty")),
             Some(_) => Err(bad("'destination' must be a string")),
-            None => Err(bad("'destination' is required for this action")),
+            None => Err(bad("'destination' or 'target' is required for this action")),
         }
     };
     match action {
         "add-destination" => {
+            if let Some(entry) = match parse_stream_target_request(obj) {
+                Ok(v) => v,
+                Err(e) => return e,
+            } {
+                match s.app.outputs.add_stream_destination(
+                    &entry.target,
+                    &entry.stream_key,
+                    Some(&entry.protocol),
+                ) {
+                    Ok(dest) => {
+                        let extra = destination_response(&s.app.outputs, &dest, None);
+                        return output_ok(s.app, action, extra);
+                    }
+                    Err(e) => {
+                        return if e.contains("already registered") {
+                            conflict(e)
+                        } else {
+                            bad(e)
+                        };
+                    }
+                }
+            }
             let dest = match destination(obj) {
                 Ok(d) => d,
                 Err(e) => return e,
@@ -685,17 +764,26 @@ fn action_output(s: &mut Session, obj: &Map<String, Value>) -> (u16, Value) {
             if !s.app.outputs.add_destination(&dest) {
                 return conflict(format!("destination '{dest}' was not added (already registered)"));
             }
-            output_ok(s.app, action, json!({ "destination": dest }))
+            let extra = destination_response(&s.app.outputs, &dest, None);
+            output_ok(s.app, action, extra)
         }
         "start-broadcast" => {
-            let dest = match destination(obj) {
-                Ok(d) => d,
+            let dest = if let Some(entry) = match parse_stream_target_request(obj) {
+                Ok(v) => v,
                 Err(e) => return e,
+            } {
+                entry.destination
+            } else {
+                match destination(obj) {
+                    Ok(d) => d,
+                    Err(e) => return e,
+                }
             };
             if let Err(e) = s.app.outputs.start_broadcast(&dest) {
                 return conflict(e);
             }
-            output_ok(s.app, action, json!({ "destination": dest }))
+            let extra = destination_response(&s.app.outputs, &dest, None);
+            output_ok(s.app, action, extra)
         }
         "stop-broadcast" => {
             s.app.outputs.stop_broadcast();
